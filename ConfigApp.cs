@@ -64,7 +64,7 @@ sealed class MainForm : Form
 
     public MainForm()
     {
-        Text = "APB Config by Hoshinima";
+        Text = "VibeConfig";
         Width = 1080;
         Height = 700;
         MinimumSize = new Size(980, 640);
@@ -72,7 +72,7 @@ sealed class MainForm : Form
         Font = new Font("Segoe UI", 10);
         DoubleBuffered = true;
 
-        title.Text = "APB Config by Hoshinima";
+        title.Text = "VibeConfig";
         title.Font = new Font("Segoe UI", 22, FontStyle.Bold);
         title.Left = 28;
         title.Top = 22;
@@ -486,7 +486,7 @@ sealed class MainForm : Form
             string json;
             using (var client = new WebClient())
             {
-                client.Headers.Add("User-Agent", "APB-Config-by-Hoshinima");
+                client.Headers.Add("User-Agent", "VibeConfig");
                 json = client.DownloadString("https://api.github.com/repos/" + repo.Trim() + "/releases/latest");
             }
             string tag = JsonValue(json, "tag_name");
@@ -496,9 +496,9 @@ sealed class MainForm : Form
                 status.Text = "Установлена последняя версия " + current + ".";
                 return;
             }
-            string url = AssetUrl(json, "APB-Config-by-Hoshinima.zip");
+            string url = AssetUrl(json, "VibeConfig.zip");
             if (string.IsNullOrEmpty(url))
-                throw new Exception("В релизе " + tag + " нет файла APB-Config-by-Hoshinima.zip.");
+                throw new Exception("В релизе " + tag + " нет файла VibeConfig.zip.");
             if (MessageBox.Show(this, "Доступна версия " + latest + ". Скачать и установить?", "Обновление", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
             {
                 status.Text = "Обновление " + latest + " пропущено.";
@@ -506,13 +506,13 @@ sealed class MainForm : Form
             }
             status.Text = "Скачиваю " + latest + "...";
             Application.DoEvents();
-            string temp = Path.Combine(Path.GetTempPath(), "apb-config-update");
+            string temp = Path.Combine(Path.GetTempPath(), "vibeconfig-update");
             if (Directory.Exists(temp)) Directory.Delete(temp, true);
             Directory.CreateDirectory(temp);
             string zip = Path.Combine(temp, "update.zip");
             using (var client = new WebClient())
             {
-                client.Headers.Add("User-Agent", "APB-Config-by-Hoshinima");
+                client.Headers.Add("User-Agent", "VibeConfig");
                 client.DownloadFile(url, zip);
             }
             string extracted = Path.Combine(temp, "files");

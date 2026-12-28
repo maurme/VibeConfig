@@ -1,10 +1,10 @@
-﻿APB Config by Hoshinima
+﻿VibeConfig
 
-После обновления игры в лаунчере закройте APB и запустите APB Config by Hoshinima.exe.
+После обновления игры в лаунчере закройте APB и запустите VibeConfig.exe.
 Если игра стоит не в стандартной папке Steam, укажите её в поле «Папка игры» или нажмите «Обзор».
 Выбранный путь запоминается.
 
-Обновления выходят на GitHub: https://github.com/maurme/apb-config-by-hoshinima/releases
+Обновления выходят на GitHub: https://github.com/maurme/VibeConfig/releases
 В программе кнопка «Проверить обновление» скачивает последний релиз и ставит его поверх текущей папки. Файл gamepath.txt при этом не затирается, его нет в архиве релиза.
 
 Запуск игры: ярлык APB Reloaded
