@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -62,14 +63,21 @@ sealed class MainForm : Form
     };
     readonly RadioButton ram16 = new RadioButton();
     readonly RadioButton ram32 = new RadioButton();
+    readonly Label presetLabel = new Label();
+    readonly ComboBox presetBox = new ComboBox();
+    readonly Button savePreset = new Button();
+    readonly Button deletePreset = new Button();
+    const string BuiltinPreset = "HOSHINIMA";
+    const string CustomPreset = "Свой набор";
+    bool applyingPreset;
     bool dark = true;
 
     public MainForm()
     {
         Text = "VibeConfig";
         Width = 1080;
-        Height = 700;
-        MinimumSize = new Size(980, 640);
+        Height = 860;
+        MinimumSize = new Size(980, 760);
         StartPosition = FormStartPosition.CenterScreen;
         Font = new Font("Segoe UI", 10);
         DoubleBuffered = true;
@@ -79,7 +87,7 @@ sealed class MainForm : Form
         title.Left = 28;
         title.Top = 22;
         title.AutoSize = true;
-        subtitle.Text = "Выберите, что поставить после обновления игры";
+        subtitle.Text = "Выберите пресет или отметьте модули вручную";
         subtitle.Left = 30;
         subtitle.Top = 64;
         subtitle.AutoSize = true;
@@ -103,6 +111,34 @@ sealed class MainForm : Form
         browse.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         browse.Click += (s, e) => BrowseGame();
 
+        presetLabel.Text = "Пресет";
+        presetLabel.Left = 30;
+        presetLabel.Top = 158;
+        presetLabel.AutoSize = true;
+        presetBox.Left = 24;
+        presetBox.Top = 180;
+        presetBox.Width = 280;
+        presetBox.Height = 28;
+        presetBox.DropDownStyle = ComboBoxStyle.DropDownList;
+        presetBox.FlatStyle = FlatStyle.Flat;
+        presetBox.SelectedIndexChanged += (s, e) => OnPresetSelected();
+        savePreset.Text = "Сохранить";
+        savePreset.Left = 316;
+        savePreset.Top = 178;
+        savePreset.Width = 120;
+        savePreset.Height = 30;
+        savePreset.FlatStyle = FlatStyle.Flat;
+        savePreset.FlatAppearance.BorderSize = 0;
+        savePreset.Click += (s, e) => SaveCurrentPreset();
+        deletePreset.Text = "Удалить";
+        deletePreset.Left = 444;
+        deletePreset.Top = 178;
+        deletePreset.Width = 110;
+        deletePreset.Height = 30;
+        deletePreset.FlatStyle = FlatStyle.Flat;
+        deletePreset.FlatAppearance.BorderSize = 0;
+        deletePreset.Click += (s, e) => DeleteSelectedPreset();
+
         themeButton.Text = "Светлая тема";
         themeButton.Width = 140;
         themeButton.Height = 36;
@@ -112,9 +148,11 @@ sealed class MainForm : Form
         themeButton.Click += (s, e) => { dark = !dark; ApplyTheme(); };
 
         left.Left = 24;
-        left.Top = 164;
+        left.Top = 222;
         left.Width = 430;
         left.Height = 470;
+        left.AutoScroll = true;
+        left.AutoScrollMinSize = new Size(0, 484);
         left.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left;
 
         boxes = new CheckBox[titles.Length];
@@ -125,7 +163,7 @@ sealed class MainForm : Form
             var card = new Panel();
             card.Left = 0;
             card.Top = cardTop;
-            card.Width = 420;
+            card.Width = 392;
             card.Height = cardHeight;
             card.Tag = i;
             cardTop += cardHeight + 8;
@@ -135,16 +173,20 @@ sealed class MainForm : Form
             boxes[i].Checked = true;
             boxes[i].Left = 14;
             boxes[i].Top = 6;
-            boxes[i].Width = 390;
+            boxes[i].Width = 360;
             boxes[i].Tag = i;
-            boxes[i].CheckedChanged += (s, e) => ShowPreview((int)((CheckBox)s).Tag);
+            boxes[i].CheckedChanged += (s, e) =>
+            {
+                ShowPreview((int)((CheckBox)s).Tag);
+                MarkCustomIfNeeded();
+            };
             boxes[i].MouseEnter += (s, e) => ShowPreview((int)((CheckBox)s).Tag);
 
             var hint = new Label();
             hint.Text = hints[i];
             hint.Left = 34;
             hint.Top = 30;
-            hint.Width = 370;
+            hint.Width = 350;
             hint.Height = 20;
             hint.Tag = "hint";
             hint.MouseEnter += (s, e) => ShowPreview((int)card.Tag);
@@ -159,11 +201,13 @@ sealed class MainForm : Form
                 ram16.Top = 54;
                 ram16.Width = 90;
                 ram16.AutoSize = false;
+                ram16.CheckedChanged += (s, e) => MarkCustomIfNeeded();
                 ram32.Text = "32 ГБ";
                 ram32.Left = 140;
                 ram32.Top = 54;
                 ram32.Width = 90;
                 ram32.AutoSize = false;
+                ram32.CheckedChanged += (s, e) => MarkCustomIfNeeded();
                 card.Controls.Add(ram16);
                 card.Controls.Add(ram32);
             }
@@ -172,7 +216,7 @@ sealed class MainForm : Form
         }
 
         right.Left = 474;
-        right.Top = 164;
+        right.Top = 222;
         right.Width = 560;
         right.Height = 470;
         right.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
@@ -234,6 +278,10 @@ sealed class MainForm : Form
         Controls.Add(pathLabel);
         Controls.Add(gameBox);
         Controls.Add(browse);
+        Controls.Add(presetLabel);
+        Controls.Add(presetBox);
+        Controls.Add(savePreset);
+        Controls.Add(deletePreset);
         Controls.Add(themeButton);
         Controls.Add(left);
         Controls.Add(right);
@@ -249,6 +297,8 @@ sealed class MainForm : Form
         Resize += (s, e) => LayoutChrome();
         LayoutChrome();
         ApplyTheme();
+        EnsureBuiltinPreset();
+        RefreshPresetList(LoadLastPreset());
         ShowPreview(0);
     }
 
@@ -258,7 +308,17 @@ sealed class MainForm : Form
         themeButton.Top = 28;
         browse.Left = ClientSize.Width - browse.Width - 24;
         gameBox.Width = browse.Left - gameBox.Left - 12;
-        left.Height = ClientSize.Height - 250;
+        left.Height = ClientSize.Height - 308;
+        int cardWidth = Math.Max(340, left.Width - SystemInformation.VerticalScrollBarWidth - 10);
+        foreach (Control cardPanel in left.Controls)
+        {
+            cardPanel.Width = cardWidth;
+            foreach (Control child in cardPanel.Controls)
+            {
+                if (child is CheckBox) child.Width = cardWidth - 28;
+                if (child is Label) child.Width = cardWidth - 48;
+            }
+        }
         right.Left = 474;
         right.Width = ClientSize.Width - 498;
         right.Height = left.Height;
@@ -282,6 +342,7 @@ sealed class MainForm : Form
         Color mute = dark ? Color.FromArgb(156, 164, 176) : Color.FromArgb(96, 104, 116);
         Color accent = Color.FromArgb(255, 122, 48);
         Color card = dark ? Color.FromArgb(36, 40, 48) : Color.FromArgb(236, 239, 243);
+        Color field = dark ? Color.FromArgb(22, 24, 30) : Color.White;
 
         BackColor = back;
         ForeColor = text;
@@ -303,10 +364,17 @@ sealed class MainForm : Form
         browse.ForeColor = text;
         updateButton.BackColor = card;
         updateButton.ForeColor = text;
+        savePreset.BackColor = card;
+        savePreset.ForeColor = text;
+        deletePreset.BackColor = card;
+        deletePreset.ForeColor = text;
         pathLabel.ForeColor = mute;
-        gameBox.BackColor = dark ? Color.FromArgb(22, 24, 30) : Color.White;
+        presetLabel.ForeColor = mute;
+        gameBox.BackColor = field;
         gameBox.ForeColor = text;
         gameBox.BorderStyle = BorderStyle.FixedSingle;
+        presetBox.BackColor = field;
+        presetBox.ForeColor = text;
         install.BackColor = accent;
         install.ForeColor = Color.White;
 
@@ -333,6 +401,258 @@ sealed class MainForm : Form
         string path = Path.Combine(root, "Images", name);
         if (box.Image != null) box.Image.Dispose();
         box.Image = File.Exists(path) ? Image.FromFile(path) : null;
+    }
+
+    string PresetDir { get { return Path.Combine(root, "Presets"); } }
+
+    string PresetPath(string name)
+    {
+        return Path.Combine(PresetDir, name + ".ini");
+    }
+
+    void EnsureBuiltinPreset()
+    {
+        Directory.CreateDirectory(PresetDir);
+        string path = PresetPath(BuiltinPreset);
+        if (!File.Exists(path))
+            WritePresetFile(path, BuiltinSettings());
+    }
+
+    Dictionary<string, string> BuiltinSettings()
+    {
+        var data = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string key in keys) data[key] = "1";
+        data["ram"] = "16";
+        return data;
+    }
+
+    Dictionary<string, string> CurrentSettings()
+    {
+        var data = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < keys.Length; i++)
+            data[keys[i]] = boxes[i].Checked ? "1" : "0";
+        data["ram"] = ram32.Checked ? "32" : "16";
+        return data;
+    }
+
+    void WritePresetFile(string path, Dictionary<string, string> data)
+    {
+        var lines = new List<string>();
+        foreach (string key in keys)
+            lines.Add(key + "=" + (data.ContainsKey(key) ? data[key] : "0"));
+        lines.Add("ram=" + (data.ContainsKey("ram") ? data["ram"] : "16"));
+        File.WriteAllLines(path, lines.ToArray(), Encoding.UTF8);
+    }
+
+    Dictionary<string, string> ReadPresetFile(string path)
+    {
+        var data = BuiltinSettings();
+        if (!File.Exists(path)) return data;
+        foreach (string raw in File.ReadAllLines(path, Encoding.UTF8))
+        {
+            string line = raw.Trim();
+            if (line.Length == 0 || line.StartsWith("#") || line.StartsWith(";")) continue;
+            int eq = line.IndexOf('=');
+            if (eq <= 0) continue;
+            data[line.Substring(0, eq).Trim()] = line.Substring(eq + 1).Trim();
+        }
+        return data;
+    }
+
+    bool IsOn(Dictionary<string, string> data, string key)
+    {
+        string value;
+        if (!data.TryGetValue(key, out value)) return false;
+        value = value.Trim();
+        return value == "1" || value.Equals("true", StringComparison.OrdinalIgnoreCase) || value.Equals("yes", StringComparison.OrdinalIgnoreCase);
+    }
+
+    void ApplySettings(Dictionary<string, string> data)
+    {
+        applyingPreset = true;
+        try
+        {
+            for (int i = 0; i < keys.Length; i++)
+                boxes[i].Checked = IsOn(data, keys[i]);
+            string ram;
+            bool use32 = data.TryGetValue("ram", out ram) && ram.Trim() == "32";
+            ram32.Checked = use32;
+            ram16.Checked = !use32;
+        }
+        finally
+        {
+            applyingPreset = false;
+        }
+    }
+
+    bool MatchesSettings(Dictionary<string, string> data)
+    {
+        Dictionary<string, string> current = CurrentSettings();
+        foreach (string key in keys)
+        {
+            if (IsOn(current, key) != IsOn(data, key)) return false;
+        }
+        string leftRam, rightRam;
+        current.TryGetValue("ram", out leftRam);
+        data.TryGetValue("ram", out rightRam);
+        return (leftRam ?? "16") == (string.IsNullOrEmpty(rightRam) ? "16" : rightRam.Trim());
+    }
+
+    List<string> ListPresetNames()
+    {
+        var names = new List<string>();
+        names.Add(BuiltinPreset);
+        if (!Directory.Exists(PresetDir)) return names;
+        string[] files = Directory.GetFiles(PresetDir, "*.ini");
+        Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+        foreach (string file in files)
+        {
+            string name = Path.GetFileNameWithoutExtension(file);
+            if (string.IsNullOrEmpty(name)) continue;
+            if (name.Equals(BuiltinPreset, StringComparison.OrdinalIgnoreCase)) continue;
+            if (name.Equals(CustomPreset, StringComparison.OrdinalIgnoreCase)) continue;
+            names.Add(name);
+        }
+        return names;
+    }
+
+    void RefreshPresetList(string select)
+    {
+        applyingPreset = true;
+        try
+        {
+            presetBox.Items.Clear();
+            foreach (string name in ListPresetNames())
+                presetBox.Items.Add(name);
+            presetBox.Items.Add(CustomPreset);
+            if (string.IsNullOrEmpty(select) || !presetBox.Items.Contains(select))
+                select = BuiltinPreset;
+            presetBox.SelectedItem = select;
+        }
+        finally
+        {
+            applyingPreset = false;
+        }
+        if (select != CustomPreset)
+            LoadPreset(select);
+        else
+            UpdateDeleteEnabled();
+    }
+
+    void OnPresetSelected()
+    {
+        if (applyingPreset) return;
+        string name = presetBox.SelectedItem as string;
+        if (string.IsNullOrEmpty(name) || name == CustomPreset)
+        {
+            UpdateDeleteEnabled();
+            return;
+        }
+        LoadPreset(name);
+    }
+
+    void LoadPreset(string name)
+    {
+        EnsureBuiltinPreset();
+        Dictionary<string, string> data = name.Equals(BuiltinPreset, StringComparison.OrdinalIgnoreCase) && !File.Exists(PresetPath(name))
+            ? BuiltinSettings()
+            : ReadPresetFile(PresetPath(name));
+        ApplySettings(data);
+        SaveLastPreset(name);
+        UpdateDeleteEnabled();
+        status.Text = "Загружен пресет " + name + ".";
+    }
+
+    void MarkCustomIfNeeded()
+    {
+        if (applyingPreset) return;
+        string name = presetBox.SelectedItem as string;
+        if (string.IsNullOrEmpty(name) || name == CustomPreset) return;
+        if (MatchesSettings(ReadPresetFile(PresetPath(name)))) return;
+        applyingPreset = true;
+        try { presetBox.SelectedItem = CustomPreset; }
+        finally { applyingPreset = false; }
+        UpdateDeleteEnabled();
+        status.Text = "Настройки изменены. Можно сохранить их как новый пресет.";
+    }
+
+    void UpdateDeleteEnabled()
+    {
+        string name = presetBox.SelectedItem as string;
+        deletePreset.Enabled = !string.IsNullOrEmpty(name)
+            && name != CustomPreset
+            && !name.Equals(BuiltinPreset, StringComparison.OrdinalIgnoreCase);
+    }
+
+    void SaveCurrentPreset()
+    {
+        using (var dialog = new NamePrompt(dark))
+        {
+            string selected = presetBox.SelectedItem as string;
+            if (!string.IsNullOrEmpty(selected) && selected != CustomPreset && !selected.Equals(BuiltinPreset, StringComparison.OrdinalIgnoreCase))
+                dialog.PresetName = selected;
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            string name = CleanPresetName(dialog.PresetName);
+            if (string.IsNullOrEmpty(name))
+            {
+                status.Text = "Укажите название пресета.";
+                return;
+            }
+            if (name.Equals(BuiltinPreset, StringComparison.OrdinalIgnoreCase) || name.Equals(CustomPreset, StringComparison.OrdinalIgnoreCase))
+            {
+                status.Text = "Это имя занято. Выберите другое название.";
+                return;
+            }
+            Directory.CreateDirectory(PresetDir);
+            string path = PresetPath(name);
+            if (File.Exists(path) && MessageBox.Show(this, "Пресет " + name + " уже есть. Перезаписать?", "Пресет", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                return;
+            WritePresetFile(path, CurrentSettings());
+            RefreshPresetList(name);
+            status.Text = "Пресет " + name + " сохранён.";
+        }
+    }
+
+    void DeleteSelectedPreset()
+    {
+        string name = presetBox.SelectedItem as string;
+        if (string.IsNullOrEmpty(name) || name == CustomPreset) return;
+        if (name.Equals(BuiltinPreset, StringComparison.OrdinalIgnoreCase))
+        {
+            status.Text = "Пресет HOSHINIMA удалить нельзя.";
+            return;
+        }
+        if (MessageBox.Show(this, "Удалить пресет " + name + "?", "Пресет", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            return;
+        string path = PresetPath(name);
+        if (File.Exists(path)) File.Delete(path);
+        RefreshPresetList(BuiltinPreset);
+        status.Text = "Пресет " + name + " удалён.";
+    }
+
+    static string CleanPresetName(string name)
+    {
+        if (string.IsNullOrEmpty(name)) return "";
+        name = name.Trim();
+        foreach (char c in Path.GetInvalidFileNameChars())
+            name = name.Replace(c.ToString(), "");
+        if (name.Length > 40) name = name.Substring(0, 40).Trim();
+        return name;
+    }
+
+    string LoadLastPreset()
+    {
+        string saved = ReadText("lastpreset.txt");
+        if (string.IsNullOrEmpty(saved)) return BuiltinPreset;
+        if (saved.Equals(CustomPreset, StringComparison.OrdinalIgnoreCase)) return CustomPreset;
+        if (saved.Equals(BuiltinPreset, StringComparison.OrdinalIgnoreCase)) return BuiltinPreset;
+        return File.Exists(PresetPath(saved)) ? saved : BuiltinPreset;
+    }
+
+    void SaveLastPreset(string name)
+    {
+        if (string.IsNullOrEmpty(name) || name == CustomPreset) return;
+        File.WriteAllText(Path.Combine(root, "lastpreset.txt"), name, Encoding.UTF8);
     }
 
     void Install()
@@ -740,5 +1060,83 @@ sealed class MainForm : Form
         string[] lines = File.ReadAllLines(path, Encoding.Default);
         for (int i = 0; i < lines.Length; i++) lines[i] = edit(lines[i]);
         File.WriteAllLines(path, lines, Encoding.Default);
+    }
+}
+
+sealed class NamePrompt : Form
+{
+    readonly TextBox box = new TextBox();
+    public string PresetName
+    {
+        get { return box.Text; }
+        set { box.Text = value ?? ""; }
+    }
+
+    public NamePrompt(bool dark)
+    {
+        Text = "Сохранить пресет";
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        StartPosition = FormStartPosition.CenterParent;
+        ClientSize = new Size(380, 148);
+        MaximizeBox = false;
+        MinimizeBox = false;
+        ShowInTaskbar = false;
+        Font = new Font("Segoe UI", 10);
+
+        var label = new Label();
+        label.Text = "Название пресета";
+        label.Left = 18;
+        label.Top = 16;
+        label.AutoSize = true;
+
+        box.Left = 18;
+        box.Top = 44;
+        box.Width = 344;
+        box.Height = 28;
+
+        var ok = new Button();
+        ok.Text = "Сохранить";
+        ok.Left = 146;
+        ok.Top = 96;
+        ok.Width = 110;
+        ok.Height = 32;
+        ok.DialogResult = DialogResult.OK;
+        ok.FlatStyle = FlatStyle.Flat;
+        ok.FlatAppearance.BorderSize = 0;
+
+        var cancel = new Button();
+        cancel.Text = "Отмена";
+        cancel.Left = 264;
+        cancel.Top = 96;
+        cancel.Width = 98;
+        cancel.Height = 32;
+        cancel.DialogResult = DialogResult.Cancel;
+        cancel.FlatStyle = FlatStyle.Flat;
+        cancel.FlatAppearance.BorderSize = 0;
+
+        Color back = dark ? Color.FromArgb(16, 18, 22) : Color.FromArgb(244, 246, 248);
+        Color text = dark ? Color.FromArgb(236, 238, 242) : Color.FromArgb(24, 28, 34);
+        Color mute = dark ? Color.FromArgb(156, 164, 176) : Color.FromArgb(96, 104, 116);
+        Color card = dark ? Color.FromArgb(36, 40, 48) : Color.FromArgb(236, 239, 243);
+        Color field = dark ? Color.FromArgb(22, 24, 30) : Color.White;
+        Color accent = Color.FromArgb(255, 122, 48);
+
+        BackColor = back;
+        ForeColor = text;
+        label.ForeColor = mute;
+        box.BackColor = field;
+        box.ForeColor = text;
+        box.BorderStyle = BorderStyle.FixedSingle;
+        ok.BackColor = accent;
+        ok.ForeColor = Color.White;
+        cancel.BackColor = card;
+        cancel.ForeColor = text;
+
+        AcceptButton = ok;
+        CancelButton = cancel;
+        Controls.Add(label);
+        Controls.Add(box);
+        Controls.Add(ok);
+        Controls.Add(cancel);
     }
 }
