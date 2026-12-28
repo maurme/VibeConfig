@@ -52,7 +52,7 @@ sealed class MainForm : Form
     };
     readonly string[] hints =
     {
-        "FPS без лимита, стриминг выключен, кэш для 16 ГБ",
+        "FPS без лимита и стриминг выключен. Объём памяти выбирается ниже",
         "Low poly персонаж, читаемые символы, простой мир",
         "Чёрный вход, нового персонажа создать нельзя",
         "Прозрачные панели и экран экипировки",
@@ -60,6 +60,8 @@ sealed class MainForm : Form
         "Автобег, удержание приседа, выглядывания и прицела",
         "Вспышка, частицы, гильзы и рэгдоллы выключены"
     };
+    readonly RadioButton ram16 = new RadioButton();
+    readonly RadioButton ram32 = new RadioButton();
     bool dark = true;
 
     public MainForm()
@@ -116,14 +118,17 @@ sealed class MainForm : Form
         left.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left;
 
         boxes = new CheckBox[titles.Length];
+        int cardTop = 0;
         for (int i = 0; i < titles.Length; i++)
         {
+            int cardHeight = i == 0 ? 92 : 56;
             var card = new Panel();
             card.Left = 0;
-            card.Top = i * 64;
+            card.Top = cardTop;
             card.Width = 420;
-            card.Height = 56;
+            card.Height = cardHeight;
             card.Tag = i;
+            cardTop += cardHeight + 8;
 
             boxes[i] = new CheckBox();
             boxes[i].Text = titles[i];
@@ -146,6 +151,22 @@ sealed class MainForm : Form
 
             card.Controls.Add(boxes[i]);
             card.Controls.Add(hint);
+            if (i == 0)
+            {
+                ram16.Text = "16 ГБ";
+                ram16.Checked = true;
+                ram16.Left = 34;
+                ram16.Top = 54;
+                ram16.Width = 90;
+                ram16.AutoSize = false;
+                ram32.Text = "32 ГБ";
+                ram32.Left = 140;
+                ram32.Top = 54;
+                ram32.Width = 90;
+                ram32.AutoSize = false;
+                card.Controls.Add(ram16);
+                card.Controls.Add(ram32);
+            }
             card.MouseEnter += (s, e) => ShowPreview((int)((Panel)s).Tag);
             left.Controls.Add(card);
         }
@@ -296,6 +317,7 @@ sealed class MainForm : Form
             {
                 child.BackColor = card;
                 child.ForeColor = child is Label ? mute : text;
+                if (child is RadioButton) child.ForeColor = text;
             }
         }
     }
@@ -324,8 +346,9 @@ sealed class MainForm : Form
             if (Process.GetProcessesByName("APB").Length > 0)
                 throw new Exception("Сначала закройте APB Reloaded.");
 
-            if (boxes[0].Checked) ApplyPerformance(game);
+            if (boxes[0].Checked) ApplyPerformance(game, ram32.Checked);
             if (boxes[1].Checked) ApplyGraphics(game);
+            if (boxes[0].Checked) ApplyMemory(game, ram32.Checked);
             if (boxes[2].Checked) ApplyLogin(game, true);
             if (boxes[3].Checked) ApplyUi(game);
             if (boxes[4].Checked) ApplyLocalization(game);
@@ -340,17 +363,51 @@ sealed class MainForm : Form
         }
     }
 
-    void ApplyPerformance(string game)
+    void ApplyPerformance(string game, bool ram32)
     {
         Patch(Path.Combine(game, @"Engine\Config\BaseEngine.ini"), line =>
         {
             line = Replace(line, "MaxClientFrameRate=", "MaxClientFrameRate=0");
             line = Replace(line, "bUseTextureStreaming=", "bUseTextureStreaming=False");
             line = Replace(line, "bUseLightingTextureStreaming=", "bUseLightingTextureStreaming=False");
+            line = Replace(line, "MaxOverallCacheSize=", ram32 ? "MaxOverallCacheSize=4096" : "MaxOverallCacheSize=30");
+            line = Replace(line, "MaxStaleCacheSize=", ram32 ? "MaxStaleCacheSize=1024" : "MaxStaleCacheSize=10");
+            line = Replace(line, "PoolSize=", ram32 ? "PoolSize=400" : "PoolSize=140");
+            line = Replace(line, "SizeOfPermanentObjectPool=", ram32 ? "SizeOfPermanentObjectPool=67108864" : "SizeOfPermanentObjectPool=31457280");
+            line = Replace(line, "SizeOfStaticMapPoolClient=", ram32 ? "SizeOfStaticMapPoolClient=188743680" : "SizeOfStaticMapPoolClient=94371840");
             return line;
         });
         SetKey(Path.Combine(game, @"APBGame\Config\APBEngine.ini"), "m_bUseDiskCache=", "m_bUseDiskCache=True");
         SetKey(Path.Combine(game, @"APBGame\Config\DefaultEngine.ini"), "m_bUseDiskCache=", "m_bUseDiskCache=True");
+    }
+
+    void ApplyMemory(string game, bool ram32)
+    {
+        string[] engineFiles =
+        {
+            Path.Combine(game, @"APBGame\Config\APBEngine.ini"),
+            Path.Combine(game, @"APBGame\Config\DefaultEngine.ini"),
+            Path.Combine(game, @"APBGame\Config\APBCompat.ini")
+        };
+        foreach (string path in engineFiles)
+        {
+            if (!File.Exists(path)) continue;
+            bool compat = path.EndsWith("APBCompat.ini", StringComparison.OrdinalIgnoreCase);
+            Patch(path, line =>
+            {
+                line = Replace(line, "MaxOverallCacheSize=", ram32 ? "MaxOverallCacheSize=4096" : "MaxOverallCacheSize=30");
+                line = Replace(line, "MaxStaleCacheSize=", ram32 ? "MaxStaleCacheSize=1024" : "MaxStaleCacheSize=10");
+                line = Replace(line, "PoolSize=", ram32 ? "PoolSize=400" : "PoolSize=140");
+                line = Replace(line, "GarbageCollectionMemoryCeilingGb=", ram32 ? "GarbageCollectionMemoryCeilingGb=20" : "GarbageCollectionMemoryCeilingGb=9.9");
+                line = Replace(line, "nMaxMemoryCacheEntryCount=", ram32 ? (compat ? "nMaxMemoryCacheEntryCount=500" : "nMaxMemoryCacheEntryCount=400") : (compat ? "nMaxMemoryCacheEntryCount=250" : "nMaxMemoryCacheEntryCount=120"));
+                line = Replace(line, "MaxMemoryUsedByTextureStreaming=", ram32 ? "MaxMemoryUsedByTextureStreaming=1073741824" : "MaxMemoryUsedByTextureStreaming=314572800");
+                line = Replace(line, "MaxMemoryUsedByTexturePool=", ram32 ? "MaxMemoryUsedByTexturePool=536870912" : (compat ? "MaxMemoryUsedByTexturePool=200000000" : "MaxMemoryUsedByTexturePool=150000000"));
+                line = Replace(line, "MaxMemoryUsedByMeshStreaming=", ram32 ? "MaxMemoryUsedByMeshStreaming=536870912" : (compat ? "MaxMemoryUsedByMeshStreaming=157286400" : "MaxMemoryUsedByMeshStreaming=104857600"));
+                line = Replace(line, "fCAM_MemoryThresholdNormal=", ram32 ? "fCAM_MemoryThresholdNormal=120000" : "fCAM_MemoryThresholdNormal=60000");
+                line = Replace(line, "fCAM_MemoryThresholdCritical=", ram32 ? "fCAM_MemoryThresholdCritical=160000" : "fCAM_MemoryThresholdCritical=75000");
+                return line;
+            });
+        }
     }
 
     void ApplyGraphics(string game)
