@@ -533,6 +533,7 @@ sealed class MainForm : Form
         try
         {
             updateButton.Enabled = false;
+            EnableTls();
             status.Text = "Проверяю обновления на GitHub...";
             Application.DoEvents();
             string repo = ReadText("github.txt");
@@ -604,6 +605,12 @@ sealed class MainForm : Form
         {
             updateButton.Enabled = true;
         }
+    }
+
+    static void EnableTls()
+    {
+        // .NET 4.0 defaults to TLS 1.0. GitHub requires TLS 1.2 (3072).
+        ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | (SecurityProtocolType)768 | (SecurityProtocolType)192;
     }
 
     string ReadText(string name)
