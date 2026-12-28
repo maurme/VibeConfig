@@ -325,7 +325,7 @@ sealed class MainForm : Form
         note.Top = 256;
         note.Width = 520;
         note.Height = 48;
-        note.Text = "Картинки показывают пример изменения. Это не скриншоты из вашей игры.";
+        note.Text = "Открытые скриншоты APB Reloaded. Это не кадры из вашей игры.";
 
         install.Text = "Установить выбранное";
         install.Left = 24;
@@ -1058,22 +1058,14 @@ sealed class MainForm : Form
                 throw new Exception("В github.txt нет адреса репозитория.");
             string current = ReadText("version.txt");
             if (string.IsNullOrEmpty(current)) current = "1.0.0";
-            string json;
-            using (var client = new WebClient())
-            {
-                client.Headers.Add("User-Agent", "VibeConfig");
-                json = client.DownloadString("https://api.github.com/repos/" + repo.Trim() + "/releases/latest");
-            }
-            string tag = JsonValue(json, "tag_name");
+            string tag = LatestReleaseTag(repo.Trim());
             string latest = tag.Trim().TrimStart('v', 'V');
             if (CompareVersion(latest, current) <= 0)
             {
                 status.Text = "Установлена последняя версия " + current + ".";
                 return;
             }
-            string url = AssetUrl(json, "VibeConfig.zip");
-            if (string.IsNullOrEmpty(url))
-                throw new Exception("В релизе " + tag + " нет файла VibeConfig.zip.");
+            string url = "https://github.com/" + repo.Trim() + "/releases/download/" + tag + "/VibeConfig.zip";
             if (MessageBox.Show(this, "Доступна версия " + latest + ". Скачать и установить?", "Обновление", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
             {
                 status.Text = "Обновление " + latest + " пропущено.";
@@ -1090,6 +1082,8 @@ sealed class MainForm : Form
                 client.Headers.Add("User-Agent", "VibeConfig");
                 client.DownloadFile(url, zip);
             }
+            if (!File.Exists(zip) || new FileInfo(zip).Length < 1000)
+                throw new Exception("GitHub не отдал файл обновления.");
             string extracted = Path.Combine(temp, "files");
             ZipFile.ExtractToDirectory(zip, extracted);
             string source = extracted;
@@ -1116,7 +1110,7 @@ sealed class MainForm : Form
         }
         catch (Exception ex)
         {
-            status.Text = ex.Message;
+            status.Text = UpdateError(ex);
         }
         finally
         {
@@ -1136,25 +1130,45 @@ sealed class MainForm : Form
         return File.Exists(path) ? File.ReadAllText(path, Encoding.UTF8).Trim() : "";
     }
 
-    static string JsonValue(string json, string key)
+    static string LatestReleaseTag(string repo)
     {
-        string mark = "\"" + key + "\"";
-        int i = json.IndexOf(mark, StringComparison.Ordinal);
-        if (i < 0) return "";
-        int colon = json.IndexOf(':', i + mark.Length);
-        int first = json.IndexOf('"', colon + 1);
-        int second = json.IndexOf('"', first + 1);
-        if (first < 0 || second < 0) return "";
-        return json.Substring(first + 1, second - first - 1);
+        HttpWebRequest req = (HttpWebRequest)WebRequest.Create("https://github.com/" + repo + "/releases/latest");
+        req.UserAgent = "VibeConfig";
+        req.AllowAutoRedirect = false;
+        req.Timeout = 20000;
+        HttpWebResponse resp = null;
+        try
+        {
+            resp = (HttpWebResponse)req.GetResponse();
+        }
+        catch (WebException ex)
+        {
+            resp = ex.Response as HttpWebResponse;
+            if (resp == null) throw;
+        }
+        using (resp)
+        {
+            string location = resp.Headers["Location"];
+            if (string.IsNullOrEmpty(location))
+                throw new Exception("GitHub не вернул адрес последнего релиза.");
+            int slash = location.LastIndexOf('/');
+            if (slash < 0 || slash == location.Length - 1)
+                throw new Exception("Не удалось прочитать версию последнего релиза.");
+            return location.Substring(slash + 1);
+        }
     }
 
-    static string AssetUrl(string json, string assetName)
+    static string UpdateError(Exception ex)
     {
-        int name = json.IndexOf("\"" + assetName + "\"", StringComparison.Ordinal);
-        if (name < 0) return "";
-        int url = json.IndexOf("\"browser_download_url\"", name, StringComparison.Ordinal);
-        if (url < 0) return "";
-        return JsonValue(json.Substring(url), "browser_download_url").Replace("\\u0026", "&");
+        WebException web = ex as WebException;
+        if (web == null && ex.InnerException is WebException)
+            web = (WebException)ex.InnerException;
+        HttpWebResponse resp = web == null ? null : web.Response as HttpWebResponse;
+        if (resp != null && (int)resp.StatusCode == 403)
+            return "GitHub временно отклонил проверку обновления. Попробуйте ещё раз позже.";
+        if (resp != null && (int)resp.StatusCode == 404)
+            return "На GitHub не найден релиз VibeConfig.";
+        return ex.Message;
     }
 
     static int CompareVersion(string left, string right)
