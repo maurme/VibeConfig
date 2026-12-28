@@ -53,7 +53,7 @@ sealed class MainForm : Form
     };
     readonly string[] hints =
     {
-        "FPS без лимита и стриминг выключен. Объём памяти выбирается ниже",
+        "FPS без лимита и стриминг выключен. Память и GC выбираются ниже",
         "Набор графики и уровень качества внутри него",
         "Чёрный вход, нового персонажа создать нельзя",
         "Прозрачные панели и экран экипировки",
@@ -63,6 +63,8 @@ sealed class MainForm : Form
     };
     readonly RadioButton ram16 = new RadioButton();
     readonly RadioButton ram32 = new RadioButton();
+    readonly RadioButton gc60 = new RadioButton();
+    readonly RadioButton gc0 = new RadioButton();
     readonly ComboBox gfxPack = new ComboBox();
     readonly ComboBox gfxQuality = new ComboBox();
     readonly string[] gfxPackIds = { "hoshinima", "flaws", "lazer-mix", "lazer-low", "lazer-high", "writch" };
@@ -172,14 +174,14 @@ sealed class MainForm : Form
         left.Width = 430;
         left.Height = 470;
         left.AutoScroll = true;
-        left.AutoScrollMinSize = new Size(0, 520);
+        left.AutoScrollMinSize = new Size(0, 548);
         left.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left;
 
         boxes = new CheckBox[titles.Length];
         int cardTop = 0;
         for (int i = 0; i < titles.Length; i++)
         {
-            int cardHeight = (i == 0 || i == 1) ? 92 : 56;
+            int cardHeight = i == 0 ? 120 : (i == 1 ? 92 : 56);
             var card = new Panel();
             card.Left = 0;
             card.Top = cardTop;
@@ -215,21 +217,51 @@ sealed class MainForm : Form
             card.Controls.Add(hint);
             if (i == 0)
             {
+                var ramPanel = new Panel();
+                ramPanel.Left = 34;
+                ramPanel.Top = 52;
+                ramPanel.Width = 220;
+                ramPanel.Height = 26;
+                ramPanel.Tag = "group";
                 ram16.Text = "16 ГБ";
                 ram16.Checked = true;
-                ram16.Left = 34;
-                ram16.Top = 54;
+                ram16.Left = 0;
+                ram16.Top = 2;
                 ram16.Width = 90;
                 ram16.AutoSize = false;
                 ram16.CheckedChanged += (s, e) => MarkCustomIfNeeded();
                 ram32.Text = "32 ГБ";
-                ram32.Left = 140;
-                ram32.Top = 54;
+                ram32.Left = 106;
+                ram32.Top = 2;
                 ram32.Width = 90;
                 ram32.AutoSize = false;
                 ram32.CheckedChanged += (s, e) => MarkCustomIfNeeded();
-                card.Controls.Add(ram16);
-                card.Controls.Add(ram32);
+                ramPanel.Controls.Add(ram16);
+                ramPanel.Controls.Add(ram32);
+
+                var gcPanel = new Panel();
+                gcPanel.Left = 34;
+                gcPanel.Top = 82;
+                gcPanel.Width = 220;
+                gcPanel.Height = 26;
+                gcPanel.Tag = "group";
+                gc60.Text = "GC 60";
+                gc60.Checked = true;
+                gc60.Left = 0;
+                gc60.Top = 2;
+                gc60.Width = 90;
+                gc60.AutoSize = false;
+                gc60.CheckedChanged += (s, e) => MarkCustomIfNeeded();
+                gc0.Text = "GC 0";
+                gc0.Left = 106;
+                gc0.Top = 2;
+                gc0.Width = 90;
+                gc0.AutoSize = false;
+                gc0.CheckedChanged += (s, e) => MarkCustomIfNeeded();
+                gcPanel.Controls.Add(gc60);
+                gcPanel.Controls.Add(gc0);
+                card.Controls.Add(ramPanel);
+                card.Controls.Add(gcPanel);
             }
             if (i == 1)
             {
@@ -441,12 +473,18 @@ sealed class MainForm : Form
         foreach (Control cardPanel in left.Controls)
         {
             cardPanel.BackColor = card;
-            foreach (Control child in cardPanel.Controls)
-            {
-                child.BackColor = child is ComboBox ? field : card;
-                child.ForeColor = child is Label ? mute : text;
-                if (child is RadioButton) child.ForeColor = text;
-            }
+            ThemeChildren(cardPanel, card, field, text, mute);
+        }
+    }
+
+    void ThemeChildren(Control parent, Color card, Color field, Color text, Color mute)
+    {
+        foreach (Control child in parent.Controls)
+        {
+            child.BackColor = child is ComboBox ? field : card;
+            child.ForeColor = child is Label ? mute : text;
+            if (child is RadioButton) child.ForeColor = text;
+            if (child.HasChildren) ThemeChildren(child, card, field, text, mute);
         }
     }
 
@@ -483,6 +521,7 @@ sealed class MainForm : Form
         var data = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (string key in keys) data[key] = "1";
         data["ram"] = "16";
+        data["gc"] = "60";
         data["gfxpack"] = "hoshinima";
         data["gfxquality"] = "3";
         return data;
@@ -494,6 +533,7 @@ sealed class MainForm : Form
         for (int i = 0; i < keys.Length; i++)
             data[keys[i]] = boxes[i].Checked ? "1" : "0";
         data["ram"] = ram32.Checked ? "32" : "16";
+        data["gc"] = gc0.Checked ? "0" : "60";
         data["gfxpack"] = SelectedGraphicsPack();
         data["gfxquality"] = SelectedGraphicsQuality().ToString();
         return data;
@@ -505,6 +545,7 @@ sealed class MainForm : Form
         foreach (string key in keys)
             lines.Add(key + "=" + (data.ContainsKey(key) ? data[key] : "0"));
         lines.Add("ram=" + (data.ContainsKey("ram") ? data["ram"] : "16"));
+        lines.Add("gc=" + (data.ContainsKey("gc") ? data["gc"] : "60"));
         lines.Add("gfxpack=" + (data.ContainsKey("gfxpack") ? data["gfxpack"] : "hoshinima"));
         lines.Add("gfxquality=" + (data.ContainsKey("gfxquality") ? data["gfxquality"] : "3"));
         File.WriteAllLines(path, lines.ToArray(), Encoding.UTF8);
@@ -544,6 +585,10 @@ sealed class MainForm : Form
             bool use32 = data.TryGetValue("ram", out ram) && ram.Trim() == "32";
             ram32.Checked = use32;
             ram16.Checked = !use32;
+            string gc;
+            bool useGc0 = data.TryGetValue("gc", out gc) && gc.Trim() == "0";
+            gc0.Checked = useGc0;
+            gc60.Checked = !useGc0;
             string pack;
             data.TryGetValue("gfxpack", out pack);
             SelectGraphicsPack(pack);
@@ -572,6 +617,10 @@ sealed class MainForm : Form
         current.TryGetValue("ram", out leftRam);
         data.TryGetValue("ram", out rightRam);
         if ((leftRam ?? "16") != (string.IsNullOrEmpty(rightRam) ? "16" : rightRam.Trim())) return false;
+        string leftGc, rightGc;
+        current.TryGetValue("gc", out leftGc);
+        data.TryGetValue("gc", out rightGc);
+        if ((leftGc ?? "60") != (string.IsNullOrEmpty(rightGc) ? "60" : rightGc.Trim())) return false;
         string leftPack, rightPack, leftQuality, rightQuality;
         current.TryGetValue("gfxpack", out leftPack);
         data.TryGetValue("gfxpack", out rightPack);
@@ -749,7 +798,7 @@ sealed class MainForm : Form
             if (Process.GetProcessesByName("APB").Length > 0)
                 throw new Exception("Сначала закройте APB Reloaded.");
 
-            if (boxes[0].Checked) ApplyPerformance(game, ram32.Checked);
+            if (boxes[0].Checked) ApplyPerformance(game, ram32.Checked, gc0.Checked);
             if (boxes[1].Checked) ApplyGraphics(game);
             if (boxes[0].Checked) ApplyMemory(game, ram32.Checked);
             if (boxes[2].Checked) ApplyLogin(game, true);
@@ -766,13 +815,15 @@ sealed class MainForm : Form
         }
     }
 
-    void ApplyPerformance(string game, bool ram32)
+    void ApplyPerformance(string game, bool ram32, bool gcOff)
     {
+        string gcValue = gcOff ? "TimeBetweenPurgingPendingKillObjects=0" : "TimeBetweenPurgingPendingKillObjects=60";
         Patch(Path.Combine(game, @"Engine\Config\BaseEngine.ini"), line =>
         {
             line = Replace(line, "MaxClientFrameRate=", "MaxClientFrameRate=0");
             line = Replace(line, "bUseTextureStreaming=", "bUseTextureStreaming=False");
             line = Replace(line, "bUseLightingTextureStreaming=", "bUseLightingTextureStreaming=False");
+            line = Replace(line, "TimeBetweenPurgingPendingKillObjects=", gcValue);
             line = Replace(line, "MaxOverallCacheSize=", ram32 ? "MaxOverallCacheSize=4096" : "MaxOverallCacheSize=30");
             line = Replace(line, "MaxStaleCacheSize=", ram32 ? "MaxStaleCacheSize=1024" : "MaxStaleCacheSize=10");
             line = Replace(line, "PoolSize=", ram32 ? "PoolSize=400" : "PoolSize=140");
@@ -780,6 +831,7 @@ sealed class MainForm : Form
             line = Replace(line, "SizeOfStaticMapPoolClient=", ram32 ? "SizeOfStaticMapPoolClient=188743680" : "SizeOfStaticMapPoolClient=94371840");
             return line;
         });
+        SetKey(Path.Combine(game, @"APBGame\Config\APBEngine.ini"), "TimeBetweenPurgingPendingKillObjects=", gcValue);
         SetKey(Path.Combine(game, @"APBGame\Config\APBEngine.ini"), "m_bUseDiskCache=", "m_bUseDiskCache=True");
         SetKey(Path.Combine(game, @"APBGame\Config\DefaultEngine.ini"), "m_bUseDiskCache=", "m_bUseDiskCache=True");
     }
