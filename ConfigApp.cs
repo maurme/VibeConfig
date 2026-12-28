@@ -44,7 +44,7 @@ sealed class MainForm : Form
     readonly string[] titles =
     {
         "Производительность",
-        "Low poly и символы",
+        "Графика",
         "Чёрный экран входа",
         "Прозрачный интерфейс",
         "Локализация и HUD",
@@ -54,7 +54,7 @@ sealed class MainForm : Form
     readonly string[] hints =
     {
         "FPS без лимита и стриминг выключен. Объём памяти выбирается ниже",
-        "Low poly персонаж, читаемые символы, простой мир",
+        "Набор графики и уровень качества внутри него",
         "Чёрный вход, нового персонажа создать нельзя",
         "Прозрачные панели и экран экипировки",
         "Цвета HUD, стадии, таймеры, статы, без улиц",
@@ -63,6 +63,26 @@ sealed class MainForm : Form
     };
     readonly RadioButton ram16 = new RadioButton();
     readonly RadioButton ram32 = new RadioButton();
+    readonly ComboBox gfxPack = new ComboBox();
+    readonly ComboBox gfxQuality = new ComboBox();
+    readonly string[] gfxPackIds = { "hoshinima", "flaws", "lazer-mix", "lazer-low", "lazer-high", "writch" };
+    readonly string[] gfxPackNames =
+    {
+        "HOSHINIMA — low poly",
+        "Flaws",
+        "Lazer Mix",
+        "Lazer Low",
+        "Lazer High",
+        "Writch"
+    };
+    readonly string[] gfxQualityNames =
+    {
+        "Минимальная",
+        "Низкая",
+        "Средняя",
+        "Высокая",
+        "Максимум"
+    };
     readonly Label presetLabel = new Label();
     readonly ComboBox presetBox = new ComboBox();
     readonly Button savePreset = new Button();
@@ -152,14 +172,14 @@ sealed class MainForm : Form
         left.Width = 430;
         left.Height = 470;
         left.AutoScroll = true;
-        left.AutoScrollMinSize = new Size(0, 484);
+        left.AutoScrollMinSize = new Size(0, 520);
         left.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left;
 
         boxes = new CheckBox[titles.Length];
         int cardTop = 0;
         for (int i = 0; i < titles.Length; i++)
         {
-            int cardHeight = i == 0 ? 92 : 56;
+            int cardHeight = (i == 0 || i == 1) ? 92 : 56;
             var card = new Panel();
             card.Left = 0;
             card.Top = cardTop;
@@ -210,6 +230,34 @@ sealed class MainForm : Form
                 ram32.CheckedChanged += (s, e) => MarkCustomIfNeeded();
                 card.Controls.Add(ram16);
                 card.Controls.Add(ram32);
+            }
+            if (i == 1)
+            {
+                gfxPack.Left = 34;
+                gfxPack.Top = 54;
+                gfxPack.Width = 200;
+                gfxPack.Height = 28;
+                gfxPack.DropDownStyle = ComboBoxStyle.DropDownList;
+                gfxPack.FlatStyle = FlatStyle.Flat;
+                foreach (string name in gfxPackNames) gfxPack.Items.Add(name);
+                gfxPack.SelectedIndex = 0;
+                gfxPack.SelectedIndexChanged += (s, e) =>
+                {
+                    UpdateGraphicsHint();
+                    MarkCustomIfNeeded();
+                };
+                gfxQuality.Left = 242;
+                gfxQuality.Top = 54;
+                gfxQuality.Width = 140;
+                gfxQuality.Height = 28;
+                gfxQuality.DropDownStyle = ComboBoxStyle.DropDownList;
+                gfxQuality.FlatStyle = FlatStyle.Flat;
+                foreach (string name in gfxQualityNames) gfxQuality.Items.Add(name);
+                gfxQuality.SelectedIndex = 2;
+                gfxQuality.SelectedIndexChanged += (s, e) => MarkCustomIfNeeded();
+                boxes[i].CheckedChanged += (s, e) => UpdateGraphicsEnabled();
+                card.Controls.Add(gfxPack);
+                card.Controls.Add(gfxQuality);
             }
             card.MouseEnter += (s, e) => ShowPreview((int)((Panel)s).Tag);
             left.Controls.Add(card);
@@ -299,6 +347,8 @@ sealed class MainForm : Form
         ApplyTheme();
         EnsureBuiltinPreset();
         RefreshPresetList(LoadLastPreset());
+        UpdateGraphicsHint();
+        UpdateGraphicsEnabled();
         ShowPreview(0);
     }
 
@@ -317,6 +367,12 @@ sealed class MainForm : Form
             {
                 if (child is CheckBox) child.Width = cardWidth - 28;
                 if (child is Label) child.Width = cardWidth - 48;
+                if (child == gfxPack) child.Width = Math.Max(160, cardWidth - 190);
+                if (child == gfxQuality)
+                {
+                    child.Left = gfxPack.Left + gfxPack.Width + 8;
+                    child.Width = Math.Max(110, cardWidth - gfxQuality.Left - 12);
+                }
             }
         }
         right.Left = 474;
@@ -375,6 +431,10 @@ sealed class MainForm : Form
         gameBox.BorderStyle = BorderStyle.FixedSingle;
         presetBox.BackColor = field;
         presetBox.ForeColor = text;
+        gfxPack.BackColor = field;
+        gfxPack.ForeColor = text;
+        gfxQuality.BackColor = field;
+        gfxQuality.ForeColor = text;
         install.BackColor = accent;
         install.ForeColor = Color.White;
 
@@ -383,7 +443,7 @@ sealed class MainForm : Form
             cardPanel.BackColor = card;
             foreach (Control child in cardPanel.Controls)
             {
-                child.BackColor = card;
+                child.BackColor = child is ComboBox ? field : card;
                 child.ForeColor = child is Label ? mute : text;
                 if (child is RadioButton) child.ForeColor = text;
             }
@@ -423,6 +483,8 @@ sealed class MainForm : Form
         var data = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (string key in keys) data[key] = "1";
         data["ram"] = "16";
+        data["gfxpack"] = "hoshinima";
+        data["gfxquality"] = "3";
         return data;
     }
 
@@ -432,6 +494,8 @@ sealed class MainForm : Form
         for (int i = 0; i < keys.Length; i++)
             data[keys[i]] = boxes[i].Checked ? "1" : "0";
         data["ram"] = ram32.Checked ? "32" : "16";
+        data["gfxpack"] = SelectedGraphicsPack();
+        data["gfxquality"] = SelectedGraphicsQuality().ToString();
         return data;
     }
 
@@ -441,6 +505,8 @@ sealed class MainForm : Form
         foreach (string key in keys)
             lines.Add(key + "=" + (data.ContainsKey(key) ? data[key] : "0"));
         lines.Add("ram=" + (data.ContainsKey("ram") ? data["ram"] : "16"));
+        lines.Add("gfxpack=" + (data.ContainsKey("gfxpack") ? data["gfxpack"] : "hoshinima"));
+        lines.Add("gfxquality=" + (data.ContainsKey("gfxquality") ? data["gfxquality"] : "3"));
         File.WriteAllLines(path, lines.ToArray(), Encoding.UTF8);
     }
 
@@ -478,6 +544,16 @@ sealed class MainForm : Form
             bool use32 = data.TryGetValue("ram", out ram) && ram.Trim() == "32";
             ram32.Checked = use32;
             ram16.Checked = !use32;
+            string pack;
+            data.TryGetValue("gfxpack", out pack);
+            SelectGraphicsPack(pack);
+            string quality;
+            int level = 3;
+            if (data.TryGetValue("gfxquality", out quality)) int.TryParse(quality, out level);
+            if (level < 1 || level > 5) level = 3;
+            gfxQuality.SelectedIndex = level - 1;
+            UpdateGraphicsHint();
+            UpdateGraphicsEnabled();
         }
         finally
         {
@@ -495,7 +571,14 @@ sealed class MainForm : Form
         string leftRam, rightRam;
         current.TryGetValue("ram", out leftRam);
         data.TryGetValue("ram", out rightRam);
-        return (leftRam ?? "16") == (string.IsNullOrEmpty(rightRam) ? "16" : rightRam.Trim());
+        if ((leftRam ?? "16") != (string.IsNullOrEmpty(rightRam) ? "16" : rightRam.Trim())) return false;
+        string leftPack, rightPack, leftQuality, rightQuality;
+        current.TryGetValue("gfxpack", out leftPack);
+        data.TryGetValue("gfxpack", out rightPack);
+        current.TryGetValue("gfxquality", out leftQuality);
+        data.TryGetValue("gfxquality", out rightQuality);
+        if (!string.Equals(leftPack ?? "hoshinima", string.IsNullOrEmpty(rightPack) ? "hoshinima" : rightPack.Trim(), StringComparison.OrdinalIgnoreCase)) return false;
+        return (leftQuality ?? "3") == (string.IsNullOrEmpty(rightQuality) ? "3" : rightQuality.Trim());
     }
 
     List<string> ListPresetNames()
@@ -732,18 +815,80 @@ sealed class MainForm : Form
 
     void ApplyGraphics(string game)
     {
-        File.Copy(Path.Combine(root, @"APBGame\Config\APBCompat.ini"), Path.Combine(game, @"APBGame\Config\APBCompat.ini"), true);
+        string pack = SelectedGraphicsPack();
+        int quality = SelectedGraphicsQuality();
+        string source = pack == "hoshinima"
+            ? Path.Combine(root, @"APBGame\Config\APBCompat.ini")
+            : Path.Combine(root, "Graphics", pack, "APBCompat.ini");
+        if (!File.Exists(source))
+            throw new Exception("Не найден файл графики: " + pack);
+        File.Copy(source, Path.Combine(game, @"APBGame\Config\APBCompat.ini"), true);
+        bool potato = pack == "hoshinima";
         Patch(Path.Combine(game, @"APBGame\Config\APBMachineOptions.ini"), line =>
         {
+            line = Replace(line, "VideoQuality=", "VideoQuality=" + quality);
+            if (!potato) return line;
             line = Replace(line, "AllowFog=", "AllowFog=False");
             line = Replace(line, "Bloom=", "Bloom=False");
             line = Replace(line, "HighQualityBloom=", "HighQualityBloom=False");
-            line = Replace(line, "VideoQuality=", "VideoQuality=3");
             line = Replace(line, "DynamicShadows=", "DynamicShadows=False");
             line = Replace(line, "bAllowStaticDecals=", "bAllowStaticDecals=False");
             line = Replace(line, "bAllowBlobShadows=", "bAllowBlobShadows=False");
             return line;
         });
+    }
+
+    string SelectedGraphicsPack()
+    {
+        int index = gfxPack.SelectedIndex;
+        if (index < 0 || index >= gfxPackIds.Length) return "hoshinima";
+        return gfxPackIds[index];
+    }
+
+    int SelectedGraphicsQuality()
+    {
+        int index = gfxQuality.SelectedIndex;
+        if (index < 0 || index > 4) return 3;
+        return index + 1;
+    }
+
+    void SelectGraphicsPack(string pack)
+    {
+        if (string.IsNullOrEmpty(pack)) pack = "hoshinima";
+        for (int i = 0; i < gfxPackIds.Length; i++)
+        {
+            if (gfxPackIds[i].Equals(pack.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                gfxPack.SelectedIndex = i;
+                return;
+            }
+        }
+        gfxPack.SelectedIndex = 0;
+    }
+
+    void UpdateGraphicsEnabled()
+    {
+        bool on = boxes[1].Checked;
+        gfxPack.Enabled = on;
+        gfxQuality.Enabled = on;
+    }
+
+    void UpdateGraphicsHint()
+    {
+        string pack = SelectedGraphicsPack();
+        string text = "Набор графики и уровень качества внутри него";
+        if (pack == "hoshinima") text = "Текущий low poly: простой мир, читаемые символы";
+        else if (pack == "flaws") text = "Flaws: стандарт, low poly или максимум через качество";
+        else if (pack == "lazer-mix") text = "Lazer Mix: баланс мира, персонажей и машин";
+        else if (pack == "lazer-low") text = "Lazer Low: clay-машины и самый простой вид";
+        else if (pack == "lazer-high") text = "Lazer High: более детальный мир";
+        else if (pack == "writch") text = "Writch: clay, low poly, свой medium и максимум";
+        foreach (Control cardPanel in left.Controls)
+        {
+            if (!(cardPanel is Panel) || (int)cardPanel.Tag != 1) continue;
+            foreach (Control child in cardPanel.Controls)
+                if (child is Label) child.Text = text;
+        }
     }
 
     void ApplyLogin(string game, bool black)
