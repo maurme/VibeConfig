@@ -6,6 +6,7 @@ using System.Drawing.Drawing2D;
 using System.IO;
 using System.IO.Compression;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Windows.Forms;
 
@@ -14,26 +15,55 @@ static class Program
     [STAThread]
     static void Main()
     {
+        AppBrand.SetIdentity();
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         Application.Run(new MainForm());
     }
 }
 
+static class AppBrand
+{
+    [System.Runtime.InteropServices.DllImport("shell32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern int SetCurrentProcessExplicitAppUserModelID(string appId);
+    public static void SetIdentity()
+    {
+        try { SetCurrentProcessExplicitAppUserModelID("Hoshinima.VibeConfig"); } catch { }
+    }
+    public static Icon LoadIcon(int size)
+    {
+        using (Stream stream = typeof(AppBrand).Assembly.GetManifestResourceStream("VibeConfig.Icon"))
+        {
+            if (stream != null)
+                using (var icon = new Icon(stream, size, size)) return (Icon)icon.Clone();
+        }
+        return System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+    }
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Auto)]
+    static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
+    public static void ApplyWindowIcons(Form form, Icon small, Icon large)
+    {
+        if (!form.IsHandleCreated) return;
+        if (small != null) SendMessage(form.Handle, 0x0080, IntPtr.Zero, small.Handle);
+        if (large != null) SendMessage(form.Handle, 0x0080, new IntPtr(1), large.Handle);
+    }
+}
+
 sealed class MainForm : Form
 {
+    Icon brandSmall, brandLarge;
     readonly string root = AppDomain.CurrentDomain.BaseDirectory;
     readonly TextBox gameBox = new TextBox();
     readonly Panel gameFrame = new Panel();
-    readonly Panel fpsTrack = new Panel();
+    readonly Panel fpsTrack = new BufferedPage();
     readonly SkinButton browse = new SkinButton();
-    readonly Label pathLabel = new Label();
+    readonly Label pathLabel = new HudLabel();
     string GamePath { get { return gameBox.Text.Trim().TrimEnd('\\'); } }
     readonly CheckBox[] boxes;
-    readonly Label status = new Label();
-    readonly Label title = new Label();
-    readonly Label subtitle = new Label();
-    readonly Label locDesc = new Label();
+    readonly Label status = new HudLabel();
+    readonly Label title = new HudLabel();
+    readonly Label subtitle = new HudLabel();
+    readonly Label locDesc = new HudLabel();
     readonly Panel[] pages = new Panel[7];
     readonly SkinButton[] nav = new SkinButton[7];
     readonly Label[] pageDesc = new Label[7];
@@ -48,12 +78,20 @@ sealed class MainForm : Form
         "Программа"
     };
     int openSection;
+    readonly SkinButton repair = new SkinButton();
+    readonly SkinButton rollback = new SkinButton();
     readonly SkinButton install = new SkinButton();
+    readonly SkinButton clearModules = new SkinButton();
+    readonly Label moduleSummary = new HudLabel();
     readonly SkinButton updateButton = new SkinButton();
+    readonly System.Windows.Forms.Timer updateTimer = new System.Windows.Forms.Timer();
+    bool updateAvailable, updateProbeRunning, updateBusy;
+    readonly System.Windows.Forms.Timer operationDoneTimer = new System.Windows.Forms.Timer();
+    bool fileOperationBusy;
     readonly SkinButton themeButton = new SkinButton();
-    readonly Panel left = new Panel();
-    readonly Panel right = new Panel();
-    readonly Panel locPanel = new Panel();
+    readonly Panel left = new BufferedPage();
+    readonly Panel right = new BufferedPage();
+    readonly Panel locPanel = new HudPanel();
     readonly SkinCombo locScheme = new SkinCombo();
     readonly SkinCheck locStages = new SkinCheck();
     readonly SkinRadio locEquipText = new SkinRadio();
@@ -105,12 +143,14 @@ sealed class MainForm : Form
     readonly SkinRadio fpsUnlock = new SkinRadio();
     readonly SkinRadio fpsCustom = new SkinRadio();
     readonly TrackBar fpsSlider = new TrackBar();
-    readonly Label fpsValue = new Label();
+    readonly Label fpsValue = new HudLabel();
     readonly TextBox fpsEdit = new TextBox();
     bool fpsEditing;
     bool fpsEditCancel;
     readonly SkinCombo gfxPack = new SkinCombo();
-    readonly SkinCombo gfxQuality = new SkinCombo();
+    readonly QualitySteps gfxQuality = new QualitySteps();
+    readonly Label gfxQualityLabel = new HudLabel();
+    readonly Label gfxFixedQuality = new HudLabel();
     readonly string[] gfxPackIds = { "hoshinima", "flaws", "lazer-mix", "lazer-low", "lazer-high", "writch" };
     readonly string[] gfxPackNames =
     {
@@ -129,20 +169,36 @@ sealed class MainForm : Form
         "Высокая",
         "Максимум"
     };
-    readonly Label presetLabel = new Label();
+    readonly Label presetLabel = new HudLabel();
     readonly SkinCombo presetBox = new SkinCombo();
     readonly SkinButton savePreset = new SkinButton();
     readonly SkinButton deletePreset = new SkinButton();
     const string BuiltinPreset = "HOSHINIMA";
     const string CustomPreset = "Свой набор";
     bool applyingPreset;
+    bool presetDirty;
     Look look = Look.ById("normal");
     bool aurora;
+    readonly System.Windows.Forms.Timer rainTimer = new System.Windows.Forms.Timer();
+    readonly Stopwatch rainClock = new Stopwatch();
+    readonly Font rainFont = new Font("Consolas", 10, FontStyle.Regular);
+    Bitmap rainFrame;
+    double rainFrameSeconds = -1;
     readonly Dictionary<string, Color> customColors = new Dictionary<string, Color>();
 
     public MainForm()
     {
         Text = "VibeConfig";
+        try
+        {
+            brandSmall = AppBrand.LoadIcon(16);
+            brandLarge = AppBrand.LoadIcon(32);
+            Icon = brandLarge;
+            HandleCreated += (s, e) => AppBrand.ApplyWindowIcons(this, brandSmall, brandLarge);
+            Shown += (s, e) => AppBrand.ApplyWindowIcons(this, brandSmall, brandLarge);
+            Disposed += (s, e) => { if (brandSmall != null) brandSmall.Dispose(); if (brandLarge != null) brandLarge.Dispose(); };
+        }
+        catch { }
         Width = 1080;
         Height = 860;
         MinimumSize = new Size(980, 760);
@@ -236,7 +292,11 @@ sealed class MainForm : Form
             boxes[i].Text = titles[i];
             boxes[i].Checked = true;
             boxes[i].Tag = i;
-            boxes[i].CheckedChanged += (s, e) => MarkCustomIfNeeded();
+            boxes[i].CheckedChanged += (s, e) =>
+            {
+                UpdateModuleControls();
+                MarkCustomIfNeeded();
+            };
         }
         boxes[1].CheckedChanged += (s, e) => UpdateGraphicsEnabled();
 
@@ -252,6 +312,19 @@ sealed class MainForm : Form
             nav[i].Click += (s, e) => OpenSection(section);
             left.Controls.Add(nav[i]);
         }
+
+        clearModules.Left = 8;
+        clearModules.Top = 334;
+        clearModules.Width = 204;
+        clearModules.Height = 32;
+        clearModules.Click += (s, e) => ToggleAllModules();
+        left.Controls.Add(clearModules);
+        moduleSummary.Left = 8;
+        moduleSummary.Top = 374;
+        moduleSummary.Width = 204;
+        moduleSummary.Height = 24;
+        moduleSummary.TextAlign = ContentAlignment.MiddleCenter;
+        left.Controls.Add(moduleSummary);
 
         right.Left = 260;
         right.Top = 222;
@@ -271,8 +344,19 @@ sealed class MainForm : Form
         install.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
         install.Click += (s, e) => Install();
 
-        updateButton.Text = "Проверить обновление";
-        updateButton.Left = 280;
+        rollback.Text = "Откатить изменения VibeConfig";
+        rollback.Height = install.Height;
+        rollback.Anchor = install.Anchor;
+        rollback.Click += (s, e) => ChangeFiles(true);
+
+        repair.Text = "Восстановить оригинальные файлы (Repair)";
+        repair.Height = install.Height;
+        repair.Anchor = install.Anchor;
+        repair.Click += (s, e) => OpenRepair();
+
+        updateButton.Text = "Обновить";
+        updateButton.Accent = true;
+        updateButton.Visible = false;
         updateButton.Top = 596;
         updateButton.Width = 220;
         updateButton.Height = 42;
@@ -281,11 +365,11 @@ sealed class MainForm : Form
         updateButton.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
         updateButton.Click += (s, e) => CheckUpdate();
 
-        status.Left = 520;
-        status.Top = 606;
-        status.Width = 740;
-        status.Height = 28;
-        status.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+        status.Left = deletePreset.Right + 16;
+        status.Top = deletePreset.Top;
+        status.Height = deletePreset.Height;
+        status.TextAlign = ContentAlignment.MiddleLeft;
+        status.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
 
         Controls.Add(title);
         Controls.Add(subtitle);
@@ -304,6 +388,8 @@ sealed class MainForm : Form
         left.Paint += (s, e) => PaintCard(left, e);
         left.Resize += (s, e) => Skin.Clip(left);
         Controls.Add(install);
+        Controls.Add(rollback);
+        Controls.Add(repair);
         Controls.Add(updateButton);
         Controls.Add(status);
 
@@ -315,7 +401,37 @@ sealed class MainForm : Form
         RefreshPresetList(LoadLastPreset());
         UpdateGraphicsHint();
         UpdateGraphicsEnabled();
+        UpdateModuleControls();
         OpenSection(0);
+        Shown += (s, e) =>
+        {
+            Skin.WindowLook(this, look.Id == "hoshinima");
+            UpdateRain();
+            RecoverInterrupted();
+            updateTimer.Interval = 180000;
+            updateTimer.Tick += (sender, args) => ProbeUpdate();
+            updateTimer.Start();
+            ProbeUpdate();
+        };
+        operationDoneTimer.Interval = 3000;
+        operationDoneTimer.Tick += (s, e) =>
+        {
+            operationDoneTimer.Stop();
+            ResetOperationLabels();
+        };
+        FormClosed += (s, e) =>
+        {
+            updateTimer.Stop(); updateTimer.Dispose();
+            operationDoneTimer.Stop(); operationDoneTimer.Dispose();
+        };
+        rainTimer.Interval = 40;
+        rainTimer.Tick += (s, e) => {
+            rainFrameSeconds = -1;
+            InvalidateHudBackground();
+        };
+        VisibleChanged += (s, e) => UpdateRain();
+        Resize += (s, e) => UpdateRain();
+        Disposed += (s, e) => { rainTimer.Dispose(); rainFont.Dispose(); if (rainFrame != null) rainFrame.Dispose(); };
     }
 
     void LayoutChrome()
@@ -341,15 +457,25 @@ sealed class MainForm : Form
                 pageDesc[i].Width = pages[i].Width - 36;
         }
         locScheme.Width = Math.Max(220, locPanel.Width - 40);
+        gfxQuality.Width = Math.Max(100, right.Width - 40);
+        gfxFixedQuality.Width = gfxQuality.Width;
         locDesc.Width = Math.Max(220, locPanel.Width - 40);
         locDesc.Top = 384;
         fpsTrack.Width = Math.Max(180, right.Width - 180);
         fpsValue.Left = fpsTrack.Left + fpsTrack.Width + 8;
         fpsEdit.Left = fpsValue.Left;
         install.Top = ClientSize.Height - 62;
-        updateButton.Top = install.Top;
-        status.Top = ClientSize.Height - 54;
-        status.Width = ClientSize.Width - 550;
+        rollback.Top = repair.Top = updateButton.Top = install.Top;
+        const int gap = 8;
+        int available = ClientSize.Width - 2 * install.Left - (updateAvailable ? 3 : 2) * gap;
+        install.Width = available * (updateAvailable ? 20 : 28) / 100;
+        rollback.Left = install.Right + gap;
+        rollback.Width = available * (updateAvailable ? 26 : 32) / 100;
+        repair.Left = rollback.Right + gap;
+        repair.Width = updateAvailable ? available * 34 / 100 : ClientSize.Width - repair.Left - install.Left;
+        updateButton.Left = repair.Right + gap;
+        updateButton.Width = Math.Max(0, ClientSize.Width - updateButton.Left - install.Left);
+        status.Width = ClientSize.Width - status.Left - 24;
     }
 
     void ApplyTheme()
@@ -367,14 +493,21 @@ sealed class MainForm : Form
         Font ui = new Font(look.FontName, 10);
         Font = ui;
         ApplyFont(this, ui);
-        title.Font = new Font(look.FontName, 22, FontStyle.Bold);
+        bool hud = look.Id == "hoshinima";
+        title.Font = new Font(hud ? "Bahnschrift" : look.FontName, 22, FontStyle.Bold);
+        title.Text = hud ? "HOSHINIMA // HUD" : "VibeConfig";
+        subtitle.Text = hud ? "CONFIG CONTROL / APB RELOADED" : "Слева раздел, справа его настройки и описание";
+        Skin.WindowLook(this, hud);
 
         BackColor = back;
         ForeColor = text;
+        title.BackColor = subtitle.BackColor = status.BackColor = pathLabel.BackColor = presetLabel.BackColor = back;
         title.ForeColor = text;
         subtitle.ForeColor = mute;
         status.ForeColor = mute;
         left.BackColor = card;
+        moduleSummary.BackColor = card;
+        moduleSummary.ForeColor = mute;
         right.BackColor = panel;
         locDesc.ForeColor = mute;
         for (int i = 0; i < pageDesc.Length; i++)
@@ -383,6 +516,8 @@ sealed class MainForm : Form
         themeButton.Text = "Персонализация";
         StyleButton(themeButton, card, text, hover, press);
         StyleButton(browse, card, text, hover, press);
+        StyleButton(repair, card, text, hover, press);
+        StyleButton(rollback, card, text, hover, press);
         StyleButton(updateButton, card, text, hover, press);
         StyleButton(savePreset, card, text, hover, press);
         StyleButton(deletePreset, card, text, hover, press);
@@ -418,12 +553,13 @@ sealed class MainForm : Form
         }
         fpsEdit.BackColor = field;
         fpsEdit.ForeColor = text;
-        Skin.Set(back, panel, card, field, text, mute, accent, LookColor("line", look.Line), hover, press, look.Square);
+        Skin.Set(back, panel, card, field, text, mute, accent, LookColor("line", look.Line), hover, press, look.Square, hud);
+        rainFrameSeconds = -1;
         StyleCombo(presetBox);
         StyleCombo(gfxPack);
-        StyleCombo(gfxQuality);
         StyleCombo(locScheme);
         RefreshSkin(this);
+        UpdateRain();
         Invalidate();
     }
 
@@ -456,6 +592,25 @@ sealed class MainForm : Form
         foreach (Control child in parent.Controls) RefreshSkin(child);
     }
 
+    void InvalidateHudBackground()
+    {
+        Invalidate();
+        left.Invalidate();
+        if (pages[openSection] != null) pages[openSection].Invalidate();
+        InvalidateHudChildren(this);
+    }
+
+    void InvalidateHudChildren(Control parent)
+    {
+        foreach (Control child in parent.Controls)
+        {
+            if (!child.Visible) continue;
+            if (child is HudLabel || child is SkinButton || child is SkinCheck || child is SkinRadio || child is HudPanel || child == fpsTrack)
+                child.Invalidate();
+            if (child.HasChildren) InvalidateHudChildren(child);
+        }
+    }
+
     void PaintField(Panel panel, PaintEventArgs e)
     {
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
@@ -473,7 +628,8 @@ sealed class MainForm : Form
     void PaintFpsTrack(PaintEventArgs e)
     {
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        e.Graphics.Clear(fpsTrack.Parent != null ? fpsTrack.Parent.BackColor : Skin.Panel);
+        if (!PaintHudControlBackground(fpsTrack, e.Graphics))
+            e.Graphics.Clear(fpsTrack.Parent != null ? fpsTrack.Parent.BackColor : Skin.Panel);
         int y = fpsTrack.Height / 2;
         int leftX = 8;
         int rightX = fpsTrack.Width - 8;
@@ -490,7 +646,7 @@ sealed class MainForm : Form
 
     void SetFpsFromTrack(int x)
     {
-        if (!fpsCustom.Checked) return;
+        if (!boxes[0].Checked || !fpsCustom.Checked || !fpsTrack.Enabled) return;
         int leftX = 8;
         int rightX = Math.Max(leftX + 1, fpsTrack.Width - 8);
         float t = (x - leftX) / (float)(rightX - leftX);
@@ -504,13 +660,21 @@ sealed class MainForm : Form
     void PaintCard(Panel panel, PaintEventArgs e)
     {
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        e.Graphics.Clear(panel.Parent != null ? panel.Parent.BackColor : Skin.Back);
+        using (var background = new SolidBrush(panel.Parent != null ? panel.Parent.BackColor : Skin.Back))
+            e.Graphics.FillRectangle(background, panel.ClientRectangle);
         Rectangle bounds = new Rectangle(0, 0, panel.Width - 1, panel.Height - 1);
         using (var path = Skin.Round(bounds, Skin.Radius))
         using (var brush = new SolidBrush(panel.BackColor))
         using (var pen = new Pen(Skin.Line))
         {
             e.Graphics.FillPath(brush, path);
+            if (look.Id == "hoshinima" && aurora && panel == left)
+            {
+                GraphicsState saved = e.Graphics.Save();
+                e.Graphics.SetClip(path, CombineMode.Intersect);
+                PaintRainLayer(panel, e.Graphics);
+                e.Graphics.Restore(saved);
+            }
             e.Graphics.DrawPath(pen, path);
         }
     }
@@ -543,6 +707,13 @@ sealed class MainForm : Form
     protected override void OnPaintBackground(PaintEventArgs e)
     {
         base.OnPaintBackground(e);
+        if (look.Id == "hoshinima")
+        {
+            if (aurora) PaintRainLayer(this, e.Graphics);
+            using (var pen = new Pen(Color.FromArgb(150, LookColor("accent", look.Accent))))
+                e.Graphics.DrawLine(pen, 26, 86, Math.Max(26, ClientSize.Width - 26), 86);
+            return;
+        }
         if (!aurora) return;
         Color accent = LookColor("accent", look.Accent);
         Color back = LookColor("back", look.Back);
@@ -554,6 +725,73 @@ sealed class MainForm : Form
             e.Graphics.FillEllipse(brush, Width / 2 - 40, 40, 180, 140);
         using (var pen = new Pen(Color.FromArgb(30, back)))
             e.Graphics.DrawEllipse(pen, 40, Height - 180, 160, 120);
+    }
+
+    void UpdateRain()
+    {
+        if (IsDisposed || Disposing) return;
+        bool active = look.Id == "hoshinima" && aurora && Visible && WindowState != FormWindowState.Minimized;
+        if (active) { rainClock.Start(); rainTimer.Start(); }
+        else { rainTimer.Stop(); rainClock.Stop(); }
+    }
+
+    void PaintRain(Graphics g, Size size, int seed)
+    {
+        if (size.Width < 16 || size.Height < 16) return;
+        const string glyphs = "0123456789ABCDEF:/<>[]{}+-";
+        const int step = 17, tail = 12;
+        double seconds = rainFrameSeconds;
+        Color red = LookColor("accent", look.Accent);
+        for (int i = 0; i < Math.Min(27, size.Width / 37); i++)
+        {
+            int x = 9 + i * 37 + (i * 13 + seed) % 14;
+            double speed = 39 + (i * 17 + seed) % 54;
+            int cycle = size.Height + tail * step;
+            float head = (float)((seconds * speed + (i * 79 + seed * 29)) % cycle);
+            for (int j = 0; j < tail; j++)
+            {
+                float y = head - j * step;
+                if (y < -step || y > size.Height) continue;
+                int alpha = j == 0 ? 104 : Math.Max(3, 67 - j * 6);
+                int glyph = (int)(Math.Floor((seconds * speed + i * 79 + seed * 29) / step) - j + 1000 + i * 7) % glyphs.Length;
+                using (var brush = new SolidBrush(Color.FromArgb(alpha, j == 0 ? Color.FromArgb(207, 174, 177) : red)))
+                    g.DrawString(glyphs[glyph < 0 ? glyph + glyphs.Length : glyph].ToString(), rainFont, brush, x, y);
+            }
+        }
+    }
+
+    void PaintRainLayer(Control surface, Graphics g)
+    {
+        if (ClientSize.Width < 16 || ClientSize.Height < 16) return;
+        if (rainFrame == null || rainFrame.Size != ClientSize)
+        {
+            if (rainFrame != null) rainFrame.Dispose();
+            rainFrame = new Bitmap(ClientSize.Width, ClientSize.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            rainFrameSeconds = -1;
+        }
+        if (rainFrameSeconds < 0)
+        {
+            rainFrameSeconds = rainClock.Elapsed.TotalSeconds;
+            using (Graphics frame = Graphics.FromImage(rainFrame))
+            {
+                frame.Clear(Color.Transparent);
+                PaintRain(frame, ClientSize, 0);
+            }
+        }
+        int x = 0, y = 0;
+        for (Control current = surface; current != null && current != this; current = current.Parent)
+        { x += current.Left; y += current.Top; }
+        g.DrawImageUnscaled(rainFrame, -x, -y);
+    }
+
+    internal bool PaintHudControlBackground(Control surface, Graphics g)
+    {
+        if (look.Id != "hoshinima") return false;
+        Color background = surface.Parent == null ? BackColor : surface.Parent.BackColor;
+        if (background.A != 255) background = Skin.Panel;
+        using (var brush = new SolidBrush(background)) g.FillRectangle(brush, surface.ClientRectangle);
+        if (aurora) PaintRainLayer(surface, g);
+        return true;
     }
 
     void OpenPersonalization()
@@ -602,7 +840,9 @@ sealed class MainForm : Form
     {
         aurora = on;
         SaveLook();
-        Invalidate();
+        rainFrameSeconds = -1;
+        UpdateRain();
+        InvalidateHudBackground();
     }
 
     void LoadLook()
@@ -699,7 +939,7 @@ sealed class MainForm : Form
         if (section == 0)
             return "Этот раздел выключает стриминг текстур и освещения, чтобы мир не подгружался рывками.\r\n\r\nНиже выбираются объём памяти, сборщик мусора и лимит FPS. Наведите на пункт, чтобы увидеть, что он делает.";
         if (section == 1)
-            return GraphicsDescription() + "\r\n\r\nНаведите на набор или качество, чтобы увидеть подробности.";
+            return GraphicsDescription() + "\r\n\r\nНаведите на набор, чтобы увидеть подробности.";
         if (section == 2)
             return "Чёрный экран входа заменяет обычную сцену логина и ускоряет вход. С него нельзя создать нового персонажа.\r\n\r\nПрозрачный интерфейс убирает фон панелей и экрана экипировки. Кнопки и списки остаются на месте.\r\n\r\nНаведите на пункт, чтобы увидеть, что он делает.";
         if (section == 3)
@@ -736,7 +976,8 @@ sealed class MainForm : Form
         else if (pack == "lazer-high") text = "Lazer High оставляет более детальный мир.";
         else if (pack == "writch") text = "Writch использует clay-модели, low poly с контуром и свои уровни качества.";
         else text = "HOSHINIMA ставит low poly: простой мир, персонажи остаются читаемыми, символы видно. Дополнительно выключаются туман, свечение, тени и декали.";
-        return text + "\r\n\r\nКачество совпадает с игровыми настройками видео: минимальная, низкая, средняя, высокая и максимум. Оно меняет детализацию внутри выбранного набора.";
+        if (pack == "hoshinima") return text + "\r\n\r\nАвторский вариант фиксирован: автоматически используется уровень 3 (средний). Остальные уровни изменяют задуманный вид.";
+        return text + "\r\n\r\nДоступны пять уровней из файла набора. Выберите нужный уровень одним нажатием.";
     }
 
     void ShowLocDescription(string key)
@@ -753,7 +994,8 @@ sealed class MainForm : Form
 
     Panel NewPage(int section)
     {
-        var page = new Panel();
+        var page = new BufferedPage();
+        page.Paint += (s, e) => { if (look.Id == "hoshinima" && aurora) PaintRainLayer(page, e.Graphics); };
         page.Left = 2;
         page.Top = 2;
         page.Width = 770;
@@ -767,7 +1009,7 @@ sealed class MainForm : Form
 
     Label PageTitle(Panel page, string text)
     {
-        var label = new Label();
+        var label = new HudLabel();
         label.Text = text;
         label.Left = 18;
         label.Top = 16;
@@ -781,7 +1023,7 @@ sealed class MainForm : Form
 
     Label PageDesc(Panel page, int section, int top)
     {
-        var label = section == 3 ? locDesc : new Label();
+        var label = section == 3 ? locDesc : new HudLabel();
         label.Left = 18;
         label.Top = top;
         label.Width = 700;
@@ -802,7 +1044,7 @@ sealed class MainForm : Form
         boxes[0].MouseEnter += (s, e) => ShowDetail("Производительность", "Выключает стриминг текстур и освещения, чтобы мир и свет не подгружались рывками во время игры.");
         perf.Controls.Add(boxes[0]);
 
-        var ramLabel = new Label();
+        var ramLabel = new HudLabel();
         ramLabel.Text = "Память";
         ramLabel.Left = 18;
         ramLabel.Top = 92;
@@ -822,10 +1064,9 @@ sealed class MainForm : Form
         ram32.CheckedChanged += (s, e) => MarkCustomIfNeeded();
         ram32.MouseEnter += (s, e) => ShowDetail("32 ГБ", "Профиль для 32 ГБ оперативки. Игра держит больший кэш и большие пулы текстур, поэтому в памяти остаётся больше мира.");
         perf.Controls.Add(ramLabel);
-        perf.Controls.Add(ram16);
-        perf.Controls.Add(ram32);
+        AddRadioGroup(perf, 116, ram16, ram32);
 
-        var gcLabel = new Label();
+        var gcLabel = new HudLabel();
         gcLabel.Text = "Сборщик мусора";
         gcLabel.Left = 18;
         gcLabel.Top = 154;
@@ -845,10 +1086,9 @@ sealed class MainForm : Form
         gc0.CheckedChanged += (s, e) => MarkCustomIfNeeded();
         gc0.MouseEnter += (s, e) => ShowDetail("GC 0", "Сборщик мусора выключен. Пропадают фризы раз в минуту, но кастомизация персонажа в Social перестаёт открываться.");
         perf.Controls.Add(gcLabel);
-        perf.Controls.Add(gc60);
-        perf.Controls.Add(gc0);
+        AddRadioGroup(perf, 178, gc60, gc0);
 
-        var fpsLabel = new Label();
+        var fpsLabel = new HudLabel();
         fpsLabel.Text = "FPS";
         fpsLabel.Left = 18;
         fpsLabel.Top = 216;
@@ -934,8 +1174,7 @@ sealed class MainForm : Form
             if (fpsEditing) ApplyFpsEdit();
         };
         perf.Controls.Add(fpsLabel);
-        perf.Controls.Add(fpsUnlock);
-        perf.Controls.Add(fpsCustom);
+        AddRadioGroup(perf, 240, fpsUnlock, fpsCustom);
         perf.Controls.Add(fpsSlider);
         perf.Controls.Add(fpsTrack);
         perf.Controls.Add(fpsValue);
@@ -950,7 +1189,7 @@ sealed class MainForm : Form
         boxes[1].Width = 420;
         boxes[1].MouseEnter += (s, e) => ShowDetail("Графика", "Ставит выбранный набор графики и качество. Набор меняет модели и упрощение мира, качество меняет детализацию внутри этого набора.");
         gfx.Controls.Add(boxes[1]);
-        var packLabel = new Label();
+        var packLabel = new HudLabel();
         packLabel.Text = "Набор";
         packLabel.Left = 18;
         packLabel.Top = 96;
@@ -967,30 +1206,34 @@ sealed class MainForm : Form
         gfxPack.SelectedIndexChanged += (s, e) =>
         {
             UpdateGraphicsHint();
+            UpdateGraphicsEnabled();
             MarkCustomIfNeeded();
         };
         gfxPack.MouseEnter += (s, e) => ShowDetail("Набор графики", GraphicsDescription());
-        var qualityLabel = new Label();
-        qualityLabel.Text = "Качество";
-        qualityLabel.Left = 316;
-        qualityLabel.Top = 96;
-        qualityLabel.AutoSize = true;
-        qualityLabel.Tag = "hint";
-        gfxQuality.Left = 316;
-        gfxQuality.Top = 120;
-        gfxQuality.Width = 180;
-        gfxQuality.Height = 28;
-        gfxQuality.DropDownStyle = ComboBoxStyle.DropDownList;
-        gfxQuality.FlatStyle = FlatStyle.Flat;
-        foreach (string name in gfxQualityNames) gfxQuality.Items.Add(name);
+        gfxQualityLabel.Text = "Уровень качества";
+        gfxQualityLabel.Left = 18;
+        gfxQualityLabel.Top = 164;
+        gfxQualityLabel.AutoSize = true;
+        gfxQualityLabel.Tag = "hint";
+        gfxQuality.Left = 18;
+        gfxQuality.Top = 188;
+        gfxQuality.Width = 700;
+        gfxQuality.Height = 38;
+        gfxQuality.SetLabels(gfxQualityNames);
         gfxQuality.SelectedIndex = 2;
-        gfxQuality.SelectedIndexChanged += (s, e) => MarkCustomIfNeeded();
-        gfxQuality.MouseEnter += (s, e) => ShowDetail("Качество графики", "Качество совпадает с игровыми настройками видео: минимальная, низкая, средняя, высокая и максимум. Оно меняет детализацию внутри выбранного набора.");
+        gfxQuality.SelectedIndexChanged += (s, e) => { UpdateGraphicsHint(); MarkCustomIfNeeded(); };
+        gfxFixedQuality.Left = 18;
+        gfxFixedQuality.Top = 174;
+        gfxFixedQuality.Width = 700;
+        gfxFixedQuality.Height = 38;
+        gfxFixedQuality.Text = "✓  Авторская настройка  /  Дополнительный выбор качества не нужен";
+        gfxFixedQuality.Tag = "hint";
         gfx.Controls.Add(packLabel);
         gfx.Controls.Add(gfxPack);
-        gfx.Controls.Add(qualityLabel);
+        gfx.Controls.Add(gfxQualityLabel);
         gfx.Controls.Add(gfxQuality);
-        PageDesc(gfx, 1, 180);
+        gfx.Controls.Add(gfxFixedQuality);
+        PageDesc(gfx, 1, 246);
 
         Panel ui = NewPage(2);
         PageTitle(ui, "Интерфейс");
@@ -1051,7 +1294,7 @@ sealed class MainForm : Form
         pageDesc[3] = locDesc;
         right.Controls.Add(locPanel);
 
-        var titleLabel = new Label();
+        var titleLabel = new HudLabel();
         titleLabel.Text = "Локализация и HUD";
         titleLabel.Left = 18;
         titleLabel.Top = 16;
@@ -1064,7 +1307,7 @@ sealed class MainForm : Form
         boxes[4].Width = 420;
         boxes[4].MouseEnter += (s, e) => ShowDetail("Локализация и HUD", "Ставит локализацию и HUD выбранной схемы. Без этой галочки файлы локализации при установке не меняются.");
 
-        var schemeLabel = new Label();
+        var schemeLabel = new HudLabel();
         schemeLabel.Text = "Цветовая схема";
         schemeLabel.Left = 18;
         schemeLabel.Top = 88;
@@ -1087,7 +1330,7 @@ sealed class MainForm : Form
         locStages.Checked = true;
         locStages.CheckedChanged += (s, e) => MarkCustomIfNeeded();
 
-        var equipLabel = new Label();
+        var equipLabel = new HudLabel();
         equipLabel.Text = "Снаряжение в названии миссии";
         equipLabel.Left = 18;
         equipLabel.Top = 190;
@@ -1281,7 +1524,7 @@ sealed class MainForm : Form
             int level = 3;
             if (data.TryGetValue("gfxquality", out quality)) int.TryParse(quality, out level);
             if (level < 1 || level > 5) level = 3;
-            gfxQuality.SelectedIndex = level - 1;
+            gfxQuality.SelectedIndex = NormalizeGraphicsQuality(SelectedGraphicsPack(), level) - 1;
             ApplyLocSettings(data);
             UpdateGraphicsHint();
             UpdateGraphicsEnabled();
@@ -1317,7 +1560,10 @@ sealed class MainForm : Form
         current.TryGetValue("gfxquality", out leftQuality);
         data.TryGetValue("gfxquality", out rightQuality);
         if (!string.Equals(leftPack ?? "hoshinima", string.IsNullOrEmpty(rightPack) ? "hoshinima" : rightPack.Trim(), StringComparison.OrdinalIgnoreCase)) return false;
-        if ((leftQuality ?? "3") != (string.IsNullOrEmpty(rightQuality) ? "3" : rightQuality.Trim())) return false;
+        int leftLevel, rightLevel;
+        if (!Int32.TryParse(leftQuality, out leftLevel)) leftLevel = 3;
+        if (!Int32.TryParse(rightQuality, out rightLevel)) rightLevel = 3;
+        if (NormalizeGraphicsQuality(leftPack, leftLevel) != NormalizeGraphicsQuality(rightPack, rightLevel)) return false;
         string[] locKeys = { "locscheme", "locstages", "locequip", "locweapon", "locfont", "locdim", "localt" };
         string[] locDefaults = { "hoshinima", "1", "text", "0", "0", "0", "0" };
         for (int i = 0; i < locKeys.Length; i++)
@@ -1370,7 +1616,11 @@ sealed class MainForm : Form
         if (select != CustomPreset)
             LoadPreset(select);
         else
+        {
+            presetDirty = true;
+            savePreset.Text = "Сохранить *";
             UpdateDeleteEnabled();
+        }
     }
 
     void OnPresetSelected()
@@ -1379,6 +1629,8 @@ sealed class MainForm : Form
         string name = presetBox.SelectedItem as string;
         if (string.IsNullOrEmpty(name) || name == CustomPreset)
         {
+            presetDirty = true;
+            savePreset.Text = "Сохранить *";
             UpdateDeleteEnabled();
             return;
         }
@@ -1393,6 +1645,8 @@ sealed class MainForm : Form
             : ReadPresetFile(PresetPath(name));
         ApplySettings(data);
         SaveLastPreset(name);
+        presetDirty = false;
+        savePreset.Text = "Сохранить";
         UpdateDeleteEnabled();
         status.Text = "Загружен пресет " + name + ".";
     }
@@ -1401,13 +1655,15 @@ sealed class MainForm : Form
     {
         if (applyingPreset) return;
         string name = presetBox.SelectedItem as string;
-        if (string.IsNullOrEmpty(name) || name == CustomPreset) return;
-        if (MatchesSettings(ReadPresetFile(PresetPath(name)))) return;
-        applyingPreset = true;
-        try { presetBox.SelectedItem = CustomPreset; }
-        finally { applyingPreset = false; }
+        if (string.IsNullOrEmpty(name)) return;
+        presetDirty = name == CustomPreset || !MatchesSettings(ReadPresetFile(PresetPath(name)));
+        savePreset.Text = presetDirty ? "Сохранить *" : "Сохранить";
         UpdateDeleteEnabled();
-        status.Text = "Настройки изменены. Можно сохранить их как новый пресет.";
+        if (presetDirty)
+            status.Text = name == CustomPreset || name.Equals(BuiltinPreset, StringComparison.OrdinalIgnoreCase)
+                ? "Настройки изменены. Сохраните новый или обновите пользовательский пресет."
+                : "Пресет «" + name + "» изменён. Сохраните изменения или отдельную копию.";
+        else status.Text = "Настройки совпадают с пресетом «" + name + "».";
     }
 
     void UpdateDeleteEnabled()
@@ -1420,31 +1676,43 @@ sealed class MainForm : Form
 
     void SaveCurrentPreset()
     {
-        using (var dialog = new NamePrompt(look))
+        List<string> existing = ListPresetNames();
+        existing.RemoveAll(n => n.Equals(BuiltinPreset, StringComparison.OrdinalIgnoreCase));
+        using (var dialog = new NamePrompt(look, existing, presetBox.SelectedItem as string))
         {
-            string selected = presetBox.SelectedItem as string;
-            if (!string.IsNullOrEmpty(selected) && selected != CustomPreset && !selected.Equals(BuiltinPreset, StringComparison.OrdinalIgnoreCase))
-                dialog.PresetName = selected;
             if (dialog.ShowDialog(this) != DialogResult.OK) return;
-            string name = CleanPresetName(dialog.PresetName);
-            if (string.IsNullOrEmpty(name))
-            {
-                status.Text = "Укажите название пресета.";
-                return;
-            }
-            if (name.Equals(BuiltinPreset, StringComparison.OrdinalIgnoreCase) || name.Equals(CustomPreset, StringComparison.OrdinalIgnoreCase))
-            {
-                status.Text = "Это имя занято. Выберите другое название.";
-                return;
-            }
-            Directory.CreateDirectory(PresetDir);
-            string path = PresetPath(name);
-            if (File.Exists(path) && MessageBox.Show(this, "Пресет " + name + " уже есть. Перезаписать?", "Пресет", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
-                return;
-            WritePresetFile(path, CurrentSettings());
-            RefreshPresetList(name);
-            status.Text = "Пресет " + name + " сохранён.";
+            try { SaveNamedPreset(dialog.PresetName, dialog.OverwriteExisting, prompt =>
+                MessageBox.Show(this, prompt, "Пресет", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes); }
+            catch (Exception ex) { status.Text = "Пресет не сохранён: " + ex.Message; MessageBox.Show(this, status.Text, "Пресет", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
         }
+    }
+
+    internal bool SaveNamedPreset(string requested, bool overwrite, Func<string, bool> confirm)
+    {
+        string name = CleanPresetName(requested);
+        if (String.IsNullOrEmpty(name) || name == "." || name == ".." || name.EndsWith("."))
+            throw new IOException("Укажите допустимое название пресета.");
+        if (name.Equals(BuiltinPreset, StringComparison.OrdinalIgnoreCase) || name.Equals(CustomPreset, StringComparison.OrdinalIgnoreCase))
+            throw new IOException("Это имя зарезервировано. Выберите другое название.");
+        Directory.CreateDirectory(PresetDir);
+        foreach (string existing in ListPresetNames())
+            if (String.Equals(existing, name, StringComparison.OrdinalIgnoreCase)) { name = existing; break; }
+        string path = PresetPath(name);
+        bool exists = File.Exists(path);
+        if (overwrite && !exists) throw new IOException("Выбранный пресет больше не существует.");
+        if (!overwrite && exists) throw new IOException("Такой пресет уже есть. Выберите режим обновления.");
+        if (overwrite && !confirm("Сохранить изменения в пресет «" + name + "»?")) return false;
+        string temporary = Path.Combine(PresetDir, ".save-" + Guid.NewGuid().ToString("N") + ".tmp");
+        try
+        {
+            WritePresetFile(temporary, CurrentSettings());
+            if (overwrite) File.Replace(temporary, path, null);
+            else File.Move(temporary, path);
+        }
+        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        RefreshPresetList(name);
+        status.Text = "Пресет «" + name + "» " + (overwrite ? "обновлён." : "сохранён.");
+        return true;
     }
 
     void DeleteSelectedPreset()
@@ -1491,29 +1759,146 @@ sealed class MainForm : Form
 
     void Install()
     {
+        ChangeFiles(false);
+    }
+
+    void PreparePreset(string game)
+    {
+        if (boxes[0].Checked) ApplyPerformance(game, ram32.Checked, gc0.Checked, SelectedFps());
+        if (boxes[1].Checked) ApplyGraphics(game);
+        if (boxes[0].Checked) ApplyMemory(game, ram32.Checked);
+        if (boxes[2].Checked) ApplyLogin(game, true);
+        if (boxes[3].Checked) ApplyUi(game);
+        if (boxes[4].Checked) ApplyLocalization(game);
+        if (boxes[5].Checked) ApplyBinds(game);
+        if (boxes[6].Checked) ApplyFx(game);
+    }
+
+    bool ConfirmFiles(string message)
+    {
+        return MessageBox.Show(this, message, "VibeConfig", MessageBoxButtons.YesNo,
+            MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+    }
+
+    void FileError(Exception ex)
+    {
+        status.Text = "Операция остановлена.";
+        MessageBox.Show(this, ex.Message, "VibeConfig", MessageBoxButtons.OK, MessageBoxIcon.Error);
+    }
+
+    void RecoverInterrupted()
+    {
         try
         {
-            string game = GamePath;
-            if (!IsGameFolder(game))
-                throw new Exception("Выберите папку APB Reloaded, в которой есть Binaries\\APB.exe.");
-            File.WriteAllText(Path.Combine(root, "gamepath.txt"), game, Encoding.UTF8);
-            if (Process.GetProcessesByName("APB").Length > 0)
-                throw new Exception("Сначала закройте APB Reloaded.");
-
-            if (boxes[0].Checked) ApplyPerformance(game, ram32.Checked, gc0.Checked, SelectedFps());
-            if (boxes[1].Checked) ApplyGraphics(game);
-            if (boxes[0].Checked) ApplyMemory(game, ram32.Checked);
-            if (boxes[2].Checked) ApplyLogin(game, true);
-            if (boxes[3].Checked) ApplyUi(game);
-            if (boxes[4].Checked) ApplyLocalization(game);
-            if (boxes[5].Checked) ApplyBinds(game);
-            if (boxes[6].Checked) ApplyFx(game);
-            UpdateShortcut(game, boxes[4].Checked);
-            status.Text = "Готово. Запускайте игру ярлыком APB Reloaded на рабочем столе.";
+            foreach (string path in GameBackup.Interrupted())
+            {
+                try
+                {
+                    using (var backup = new GameBackup(path))
+                        if (backup.Recover(ConfirmFiles))
+                            status.Text = "Незавершённая операция обработана. Проверьте состояние файлов.";
+                }
+                catch (Exception ex) { FileError(ex); }
+            }
         }
-        catch (Exception ex)
+        catch (Exception ex) { FileError(ex); }
+    }
+
+    void OpenRepair()
+    {
+        if (fileOperationBusy || updateBusy) return;
+        try
         {
-            status.Text = ex.Message;
+            var start = GameBackup.RepairLauncher(GamePath);
+            using (Process launcher = Process.Start(start))
+            {
+                if (launcher == null) throw new IOException("Не удалось запустить " + start.FileName);
+            }
+            status.Text = "Для проверки файлов нажмите Repair в лаунчере.";
+            MessageBox.Show(this, "В официальном лаунчере APB нажмите Repair и дождитесь окончания проверки. " +
+                "Результат восстановления покажет лаунчер.", "VibeConfig — Repair",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (Exception ex) { FileError(ex); }
+    }
+
+    void ResetOperationLabels()
+    {
+        install.Text = "Установить выбранное";
+        rollback.Text = "Откатить изменения VibeConfig";
+    }
+
+    void ReportFileProgress(SkinButton button, string detail)
+    {
+        if (IsDisposed) return;
+        status.Text = detail;
+        button.Text = detail;
+        // Force the actual stage to be painted without pumping input events.
+        status.Refresh();
+        button.Refresh();
+    }
+
+    void ChangeFiles(bool restore)
+    {
+        if (fileOperationBusy || updateBusy) return;
+        fileOperationBusy = true;
+        operationDoneTimer.Stop();
+        ResetOperationLabels();
+        SkinButton operationButton = restore ? rollback : install;
+        bool completed = false;
+        install.Enabled = rollback.Enabled = repair.Enabled = updateButton.Enabled = false;
+        try
+        {
+            ReportFileProgress(operationButton, "Проверка файлов...");
+            using (var backup = new GameBackup(GamePath))
+            {
+                if (backup.Recover(ConfirmFiles))
+                {
+                    status.Text = "Незавершённая операция обработана. Повторите выбор.";
+                    return;
+                }
+                string result = backup.Run(restore, boxes[4].Checked, PreparePreset, ConfirmFiles,
+                    detail => ReportFileProgress(operationButton, detail));
+                if (result == null)
+                {
+                    status.Text = "Операция отменена.";
+                    return;
+                }
+                if (restore)
+                {
+                    completed = true;
+                    status.Text = "Откат файлов завершён.";
+                    MessageBox.Show(this, result + "\nЗадача и ярлык APB не восстанавливаются.",
+                        "VibeConfig", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+                try
+                {
+                    completed = true;
+                    ReportFileProgress(operationButton, "Настройка запуска...");
+                    File.WriteAllText(Path.Combine(root, "gamepath.txt"), backup.Game, Encoding.UTF8);
+                    UpdateShortcut(backup.Game, boxes[4].Checked);
+                    status.Text = "Готово. Запускайте игру ярлыком APB Reloaded на рабочем столе.";
+                }
+                catch (Exception ex)
+                {
+                    FileError(new IOException("Файлы успешно применены. Ошибка сохранения пути или обновления ярлыка:\n" + ex.Message));
+                    status.Text = "Файлы применены.";
+                }
+            }
+        }
+        catch (Exception ex) { FileError(ex); }
+        finally
+        {
+            fileOperationBusy = false;
+            rollback.Enabled = repair.Enabled = updateButton.Enabled = true;
+            UpdateModuleControls();
+            ResetOperationLabels();
+            if (completed)
+            {
+                operationButton.Text = restore ? "Восстановлено ✓" : "Файлы установлены ✓";
+                operationDoneTimer.Start();
+            }
         }
     }
 
@@ -1576,19 +1961,21 @@ sealed class MainForm : Form
 
     void UpdateFpsControls()
     {
-        bool custom = fpsCustom.Checked;
+        bool on = boxes[0].Checked;
+        bool custom = on && fpsCustom.Checked;
         fpsSlider.Enabled = custom;
         fpsTrack.Enabled = custom;
+        fpsValue.Enabled = custom;
         fpsTrack.Invalidate();
         fpsValue.Cursor = custom ? Cursors.Hand : Cursors.Default;
         if (!custom && fpsEditing) CancelFpsEdit();
         if (!fpsEditing)
-            fpsValue.Text = custom ? (fpsSlider.Value + " FPS") : "без лимита";
+            fpsValue.Text = fpsCustom.Checked ? (fpsSlider.Value + " FPS") : "без лимита";
     }
 
     void BeginFpsEdit()
     {
-        if (!fpsCustom.Checked || fpsEditing) return;
+        if (!boxes[0].Checked || !fpsCustom.Checked || fpsEditing) return;
         fpsEditing = true;
         fpsEditCancel = false;
         fpsEdit.Text = fpsSlider.Value.ToString();
@@ -1664,6 +2051,12 @@ sealed class MainForm : Form
             : Path.Combine(root, "Graphics", pack, "APBCompat.ini");
         if (!File.Exists(source))
             throw new Exception("Не найден файл графики: " + pack);
+        ApplyGraphicsPack(game, source, pack, quality);
+    }
+
+    internal static void ApplyGraphicsPack(string game, string source, string pack, int quality)
+    {
+        quality = NormalizeGraphicsQuality(pack, quality);
         File.Copy(source, Path.Combine(game, @"APBGame\Config\APBCompat.ini"), true);
         bool potato = pack == "hoshinima";
         Patch(Path.Combine(game, @"APBGame\Config\APBMachineOptions.ini"), line =>
@@ -1689,9 +2082,13 @@ sealed class MainForm : Form
 
     int SelectedGraphicsQuality()
     {
-        int index = gfxQuality.SelectedIndex;
-        if (index < 0 || index > 4) return 3;
-        return index + 1;
+        return NormalizeGraphicsQuality(SelectedGraphicsPack(), gfxQuality.SelectedIndex + 1);
+    }
+
+    internal static int NormalizeGraphicsQuality(string pack, int level)
+    {
+        if (String.IsNullOrWhiteSpace(pack) || String.Equals(pack.Trim(), "hoshinima", StringComparison.OrdinalIgnoreCase)) return 3;
+        return level >= 1 && level <= 5 ? level : 3;
     }
 
     void SelectGraphicsPack(string pack)
@@ -1711,8 +2108,64 @@ sealed class MainForm : Form
     void UpdateGraphicsEnabled()
     {
         bool on = boxes[1].Checked;
+        bool fixedQuality = SelectedGraphicsPack() == "hoshinima";
         gfxPack.Enabled = on;
-        gfxQuality.Enabled = on;
+        gfxQuality.Enabled = on && !fixedQuality;
+        gfxQuality.Visible = !fixedQuality;
+        gfxQualityLabel.Visible = !fixedQuality;
+        gfxFixedQuality.Visible = fixedQuality;
+        gfxFixedQuality.Enabled = on;
+    }
+
+    // WinForms groups radio buttons by their parent. Each independent option
+    // needs its own container, otherwise choosing GC can deselect RAM or FPS.
+    void AddRadioGroup(Panel page, int top, params SkinRadio[] radios)
+    {
+        var group = new HudPanel { Left = 0, Top = top, Width = 600, Height = 26 };
+        foreach (var radio in radios)
+        {
+            radio.Top -= top;
+            group.Controls.Add(radio);
+        }
+        page.Controls.Add(group);
+    }
+
+    void UpdateModuleControls()
+    {
+        bool performance = boxes[0].Checked;
+        foreach (Control child in new Control[] { ram16, ram32, gc60, gc0, fpsUnlock, fpsCustom })
+            child.Enabled = performance;
+        UpdateFpsControls();
+        UpdateGraphicsEnabled();
+        bool localization = boxes[4].Checked;
+        foreach (Control child in new Control[] { locScheme, locStages, locEquipText, locEquipIcons,
+            locWeaponIcons, locEngineFont, locGroupDim, locAltShadow })
+            child.Enabled = localization;
+
+        int count = 0;
+        foreach (var box in boxes) if (box.Checked) count++;
+        moduleSummary.Text = "Выбрано модулей: " + count + "/" + boxes.Length;
+        clearModules.Text = count == 0 ? "Выбрать всё" : "Снять все галочки";
+        install.Enabled = count > 0 && !fileOperationBusy && !updateBusy;
+        if (nav[0] == null) return;
+        int[] map = { 0, 1, 2, 4, 5, 6 };
+        for (int i = 0; i < map.Length; i++)
+        {
+            string state = boxes[map[i]].Checked ? "✓ " : "○ ";
+            if (i == 2)
+                state = boxes[2].Checked && boxes[3].Checked ? "✓ " :
+                    (boxes[2].Checked || boxes[3].Checked ? "½ " : "○ ");
+            nav[i].Text = state + sections[i];
+            nav[i].Invalidate();
+        }
+    }
+
+    void ToggleAllModules()
+    {
+        bool selectAll = true;
+        foreach (var box in boxes) if (box.Checked) { selectAll = false; break; }
+        foreach (var box in boxes) box.Checked = selectAll;
+        UpdateModuleControls();
     }
 
     void UpdateGraphicsHint()
@@ -1748,7 +2201,6 @@ sealed class MainForm : Form
     {
         string ger = Path.Combine(game, @"APBGame\Localization\GER");
         string source = Path.Combine(root, @"APBGame\Localization\GER");
-        if (Directory.Exists(ger)) Directory.Delete(ger, true);
         Directory.CreateDirectory(ger);
         foreach (string file in Directory.GetFiles(source))
             File.Copy(file, Path.Combine(ger, Path.GetFileName(file)), true);
@@ -1784,12 +2236,17 @@ sealed class MainForm : Form
     void ExtractLocZip(string zip, string ger)
     {
         if (!File.Exists(zip)) throw new Exception("Не найден пакет локализации: " + Path.GetFileName(zip));
-        string temp = Path.Combine(Path.GetTempPath(), "VibeConfigLoc");
-        if (Directory.Exists(temp)) Directory.Delete(temp, true);
-        ZipFile.ExtractToDirectory(zip, temp);
-        foreach (string file in Directory.GetFiles(temp, "*.*", SearchOption.AllDirectories))
-            File.Copy(file, Path.Combine(ger, Path.GetFileName(file)), true);
-        Directory.Delete(temp, true);
+        string temp = Path.Combine(Path.GetDirectoryName(ger), Guid.NewGuid().ToString("N"));
+        try
+        {
+            ZipFile.ExtractToDirectory(zip, temp);
+            foreach (string file in Directory.GetFiles(temp, "*.*", SearchOption.AllDirectories))
+                File.Copy(file, Path.Combine(ger, Path.GetFileName(file)), true);
+        }
+        finally
+        {
+            if (Directory.Exists(temp)) Directory.Delete(temp, true);
+        }
     }
 
     void WriteMissionTitles(string ger)
@@ -1948,8 +2405,57 @@ sealed class MainForm : Form
         st.InvokeMember("Save", System.Reflection.BindingFlags.InvokeMethod, null, shortcut, null);
     }
 
+    internal static string NewerRelease(string installed, string tag)
+    {
+        string latest = (tag ?? "").Trim().TrimStart('v', 'V');
+        Version parsedCurrent, parsedLatest;
+        if (!Version.TryParse(installed, out parsedCurrent) || !Version.TryParse(latest, out parsedLatest)) return null;
+        return CompareVersion(latest, installed) > 0 ? latest : null;
+    }
+
+    void ShowUpdateAvailable(string latest)
+    {
+        updateAvailable = !String.IsNullOrEmpty(latest);
+        updateButton.Text = updateAvailable ? "Обновить до " + latest : "Обновить";
+        updateButton.Accent = true;
+        updateButton.Visible = updateAvailable;
+        LayoutChrome();
+        updateButton.Invalidate();
+    }
+
+    void ProbeUpdate()
+    {
+        if (updateBusy || fileOperationBusy || updateProbeRunning || IsDisposed) return;
+        updateProbeRunning = true;
+        System.Threading.ThreadPool.QueueUserWorkItem(delegate(object unused)
+        {
+            string latest = null;
+            try
+            {
+                EnableTls();
+                string repo = ReadText("github.txt").Trim();
+                string current = ReadText("version.txt");
+                if (System.Text.RegularExpressions.Regex.IsMatch(repo, @"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"))
+                    latest = NewerRelease(current, LatestReleaseTag(repo));
+            }
+            catch { /* Offline, missing release, or invalid metadata: keep hidden. */ }
+            try
+            {
+                if (!IsDisposed && IsHandleCreated)
+                    BeginInvoke((Action)delegate
+                    {
+                        updateProbeRunning = false;
+                        if (!updateBusy && !fileOperationBusy && !IsDisposed) ShowUpdateAvailable(latest);
+                    });
+            }
+            catch (InvalidOperationException) { /* Window closed during request. */ }
+        });
+    }
+
     void CheckUpdate()
     {
+        if (updateBusy || fileOperationBusy) return;
+        updateBusy = true;
         try
         {
             updateButton.Enabled = false;
@@ -1962,9 +2468,10 @@ sealed class MainForm : Form
             string current = ReadText("version.txt");
             if (string.IsNullOrEmpty(current)) current = "1.0.0";
             string tag = LatestReleaseTag(repo.Trim());
-            string latest = tag.Trim().TrimStart('v', 'V');
-            if (CompareVersion(latest, current) <= 0)
+            string latest = NewerRelease(current, tag);
+            if (latest == null)
             {
+                ShowUpdateAvailable(null);
                 status.Text = "Установлена последняя версия " + current + ".";
                 return;
             }
@@ -2013,10 +2520,12 @@ sealed class MainForm : Form
         }
         catch (Exception ex)
         {
+            ShowUpdateAvailable(null);
             status.Text = UpdateError(ex);
         }
         finally
         {
+            updateBusy = false;
             updateButton.Enabled = true;
         }
     }
@@ -2177,51 +2686,772 @@ sealed class MainForm : Form
     }
 }
 
+// Only staged files reach Apply*. The on-disk journal is published before touching APB.
+sealed class GameBackup : IDisposable
+{
+    const string Config = @"APBGame\Config";
+    const string Loc = @"APBGame\Localization";
+    const string Ger = Loc + @"\GER";
+    const string Int = Loc + @"\INT";
+    const string Exe = @"Binaries\APB.exe";
+    const string Missing = "-";
+    const string Folder = "DIR";
+    static readonly string[] targets = {
+        @"Engine\Config\BaseEngine.ini", Int + @"\Options.int",
+        Config + @"\APBEngine.ini", Config + @"\DefaultEngine.ini",
+        Config + @"\APBMachineOptions.ini", Config + @"\APBCompat.ini",
+        Config + @"\DefaultUI.ini", Config + @"\APBUI.ini",
+        Config + @"\DefaultInput.ini", Config + @"\Default-FRA-Input.ini",
+        Config + @"\APBGame.ini", Config + @"\DefaultGame.ini", Loc, Int, Ger
+    };
+    static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
+    static readonly string Home = Path.Combine(Environment.GetFolderPath(
+        Environment.SpecialFolder.LocalApplicationData), @"VibeConfig\Backups");
+    public readonly string Game;
+    readonly string store;
+    readonly string stateFile;
+    readonly string original;
+    readonly FileStream gate;
+
+    // '-' means absent, DIR means directory, otherwise the value is SHA-256.
+    sealed class Index : SortedDictionary<string, string>
+    {
+        public string ExeHash, OriginalHash, Pending, SnapshotHash, PlanHash;
+        public string Date = DateTime.UtcNow.ToString("o");
+        public Index() : base(Names) { }
+
+        public string At(string name)
+        {
+            string value;
+            return TryGetValue(name, out value) ? value : Missing;
+        }
+    }
+
+    static string Hex(byte[] bytes)
+    {
+        return BitConverter.ToString(bytes).Replace("-", "");
+    }
+
+    static string Digest(string text)
+    {
+        using (var sha = SHA256.Create()) return Hex(sha.ComputeHash(Encoding.UTF8.GetBytes(text)));
+    }
+
+    static string Hash(string file)
+    {
+        using (var stream = File.OpenRead(file))
+        using (var sha = SHA256.Create()) return Hex(sha.ComputeHash(stream));
+    }
+
+    static bool Exists(string path)
+    {
+        try
+        {
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("Ссылка или точка подключения: " + path);
+            return true;
+        }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
+    }
+
+    static void CheckParents(string path)
+    {
+        for (var dir = new DirectoryInfo(path); dir != null; dir = dir.Parent)
+            Exists(dir.FullName);
+    }
+
+    static string CheckedPath(string root, string name)
+    {
+        string path = Path.Combine(root, name);
+        CheckParents(Path.GetDirectoryName(path));
+        Exists(path);
+        return path;
+    }
+
+    static string Value(string root, string name)
+    {
+        string path = CheckedPath(root, name);
+        if (!Exists(path)) return Missing;
+        return (File.GetAttributes(path) & FileAttributes.Directory) != 0 ? Folder : Hash(path);
+    }
+
+    static void Require(bool ok, string path)
+    {
+        if (!ok) throw new IOException("Не прошла проверка целостности или изменён путь: " + path);
+    }
+
+    static void ValidateName(string name)
+    {
+        if (Array.IndexOf(targets, name) >= 0) return;
+        Require(name.StartsWith(Ger + "\\", StringComparison.OrdinalIgnoreCase), name);
+        foreach (string part in name.Split('\\'))
+            Require(part.Length > 0 && part.TrimEnd(' ', '.') == part &&
+                part.IndexOfAny(Path.GetInvalidFileNameChars()) < 0, name);
+    }
+
+    #if VIBECONFIG_TESTS
+    // This injection is compiled exclusively into VersionGuardTests.exe.
+    internal static string FixtureGamePath;
+    internal static string FixtureRunningProcess;
+    #endif
+
+    static string RunningGameProcess(string game)
+    {
+        #if VIBECONFIG_TESTS
+        if (FixtureGamePath != null && String.Equals(game, FixtureGamePath, StringComparison.OrdinalIgnoreCase))
+            return FixtureRunningProcess;
+        #endif
+        foreach (string processName in new[] { "APB", "APBLauncher", "APBLauncherUAC" })
+        {
+            Process[] running = Process.GetProcessesByName(processName);
+            foreach (Process process in running) process.Dispose();
+            if (running.Length > 0) return processName;
+        }
+        return null;
+    }
+
+    static void CheckGame(string game)
+    {
+        CheckParents(game);
+        if (game.Length < 3 || !File.Exists(CheckedPath(game, Exe)))
+            throw new IOException("Выберите папку APB Reloaded с Binaries\\APB.exe.");
+        string processName = RunningGameProcess(game);
+        if (processName != null)
+            throw new IOException("Сначала закройте APB Reloaded и официальный лаунчер APB (" + processName + ").");
+    }
+
+    // Patches.xml is the launcher's local client-version marker, not proof that
+    // every file was successfully installed. Pair it with the executable hash.
+    static string BuildIdentity(string game)
+    {
+        string patches = CheckedPath(game, "Patches.xml");
+        if (!File.Exists(patches))
+            throw new IOException("Не удалось определить версию APB: нет Patches.xml. Откройте официальный лаунчер и дождитесь проверки файлов.");
+        var settings = new System.Xml.XmlReaderSettings {
+            DtdProcessing = System.Xml.DtdProcessing.Prohibit, XmlResolver = null
+        };
+        Version version = null;
+        using (var reader = System.Xml.XmlReader.Create(patches, settings))
+        {
+            while (reader.Read())
+            {
+                if (reader.NodeType != System.Xml.XmlNodeType.Element || reader.Depth != 1 ||
+                    reader.Name != "Patch" || reader.GetAttribute("Name") != "Client") continue;
+                Version parsed;
+                if (!Version.TryParse(reader.GetAttribute("Version"), out parsed) || version != null)
+                    throw new IOException("Некорректная версия клиента в Patches.xml.");
+                version = parsed;
+            }
+        }
+        if (version == null) throw new IOException("В Patches.xml отсутствует версия клиента APB.");
+        return "VC2:" + version.ToString() + ":" + Value(game, Exe);
+    }
+
+    static string ValidateGame(string path)
+    {
+        if (String.IsNullOrWhiteSpace(path) || !Path.IsPathRooted(path) ||
+            path.StartsWith(@"\\") || path.Length < 3 || path[1] != ':' || path[2] != '\\')
+            throw new IOException("Укажите полный локальный путь к APB Reloaded.");
+        string game = Path.GetFullPath(path).TrimEnd('\\');
+        CheckGame(game);
+        return game;
+    }
+
+    public static ProcessStartInfo RepairLauncher(string path)
+    {
+        string game = ValidateGame(path);
+        string launcher = CheckedPath(game, @"Launcher\APBLauncher.exe");
+        if (!File.Exists(launcher))
+            throw new FileNotFoundException("В выбранной папке отсутствует лаунчер APB:\n" + launcher);
+        return new ProcessStartInfo(launcher) {
+            WorkingDirectory = Path.GetDirectoryName(launcher),
+            UseShellExecute = true
+        };
+    }
+
+    public GameBackup(string path)
+    {
+        Game = ValidateGame(path);
+        string id = Digest(Game.ToUpperInvariant()).Substring(0, 32);
+        store = Path.Combine(Home, id);
+        original = Path.Combine(store, "original");
+        stateFile = Path.Combine(store, "state");
+        Require(!Names.Equals(Home, Game) && !Home.StartsWith(Game + "\\", StringComparison.OrdinalIgnoreCase) &&
+            !Game.StartsWith(Home + "\\", StringComparison.OrdinalIgnoreCase), Home);
+        CheckParents(Home);
+        Directory.CreateDirectory(Home);
+        gate = new FileStream(CheckedPath(Home, id + ".lock"), FileMode.OpenOrCreate,
+            FileAccess.ReadWrite, FileShare.None);
+    }
+
+    public void Dispose() { gate.Dispose(); }
+
+    string ArchiveStore()
+    {
+        CheckParents(store);
+        string archive = store + ".archive-" + DateTime.UtcNow.ToString("yyyyMMddHHmmss") + "-" + Guid.NewGuid().ToString("N");
+        Directory.Move(store, archive);
+        // The per-installation lock remains held; the old data is never deleted.
+        gate.SetLength(0);
+        gate.Flush(true);
+        return archive;
+    }
+
+    // An atomic state replacement is the commit point, including for recovery.
+    static string Save(string file, string game, Index index)
+    {
+        var body = new StringBuilder();
+        body.AppendLine(String.Join("|", "VC1", game, index.Date, index.ExeHash,
+            index.OriginalHash, index.Pending, index.SnapshotHash, index.PlanHash));
+        foreach (var item in index)
+            body.AppendLine(item.Key + "|" + item.Value);
+        string payload = body.ToString();
+        string checksum = Digest(payload);
+        string temp = file + "." + Guid.NewGuid().ToString("N");
+        using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(checksum + "\n" + payload);
+            stream.Write(bytes, 0, bytes.Length);
+            stream.Flush(true);
+        }
+        if (Exists(file)) File.Replace(temp, file, null);
+        else File.Move(temp, file);
+        return checksum;
+    }
+
+    static Index Read(string file, string game, string checksum)
+    {
+        CheckParents(file);
+        string text = File.ReadAllText(file, Encoding.UTF8);
+        int split = text.IndexOf('\n');
+        Require(split == 64, file);
+        string payload = text.Substring(split + 1);
+        string digest = Digest(payload);
+        Require(digest == text.Substring(0, split) && (checksum == null || checksum == digest), file);
+        using (var reader = new StringReader(payload))
+        {
+            string[] fields = reader.ReadLine().Split('|');
+            Require(fields.Length == 8 && fields[0] == "VC1" && Names.Equals(fields[1], game), file);
+            var index = new Index { Date = fields[2], ExeHash = fields[3], OriginalHash = fields[4],
+                Pending = fields[5], SnapshotHash = fields[6], PlanHash = fields[7] };
+            if (index.Pending.Length > 0) Guid.ParseExact(index.Pending, "N");
+            string line;
+            while ((line = reader.ReadLine()) != null)
+            {
+                string[] parts = line.Split('|');
+                Require(parts.Length == 2, file);
+                ValidateName(parts[0]);
+                index.Add(parts[0], parts[1]);
+            }
+            return index;
+        }
+    }
+
+    static void ScanGer(string root, string name, Index index)
+    {
+        foreach (string path in Directory.GetFileSystemEntries(Path.Combine(root, name)))
+        {
+            string child = Path.Combine(name, Path.GetFileName(path));
+            ValidateName(child);
+            index.Add(child, Value(root, child));
+            if (index[child] == Folder) ScanGer(root, child, index);
+        }
+    }
+
+    static Index Scan(string root)
+    {
+        var index = new Index();
+        foreach (string name in targets)
+        {
+            string value = Value(root, name);
+            bool dir = name == Ger || name == Loc || name == Int;
+            Require(value == Missing || (value == Folder) == dir, Path.Combine(root, name));
+            index.Add(name, value);
+        }
+        if (index[Ger] == Folder) ScanGer(root, Ger, index);
+        return index;
+    }
+
+    static void Copy(string source, string target, string hash, Action onCreated = null)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(target));
+        using (var input = File.OpenRead(source))
+        using (var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            if (onCreated != null) onCreated();
+            input.CopyTo(output);
+            output.Flush(true);
+        }
+        Require(Hash(target) == hash, target);
+    }
+
+    static void Verify(string root, Index index)
+    {
+        foreach (var item in index)
+            Require(Value(root, item.Key) == item.Value, Path.Combine(root, item.Key));
+    }
+
+    string Capture(string folder, Index index)
+    {
+        Directory.CreateDirectory(folder);
+        foreach (var item in index)
+        {
+            string dest = Path.Combine(folder, item.Key);
+            if (item.Value == Folder) Directory.CreateDirectory(dest);
+            else if (item.Value != Missing) Copy(CheckedPath(Game, item.Key), dest, item.Value);
+        }
+        string digest = Save(Path.Combine(folder, "manifest"), Game, index);
+        LoadSnapshot(folder, digest);
+        return digest;
+    }
+
+    Index LoadSnapshot(string folder, string digest)
+    {
+        var index = Read(Path.Combine(folder, "manifest"), Game, digest);
+        foreach (string name in targets) Require(index.ContainsKey(name), folder);
+        Verify(folder, index);
+        return index;
+    }
+
+    public static IEnumerable<string> Interrupted()
+    {
+        if (!Directory.Exists(Home)) yield break;
+        CheckParents(Home);
+        foreach (string dir in Directory.GetDirectories(Home))
+        {
+            if (Path.GetFileName(dir).Length != 32) continue;
+            string file = CheckedPath(dir, "state");
+            if (!Exists(file)) continue;
+            string[] header;
+            using (var reader = File.OpenText(file))
+            {
+                reader.ReadLine();
+                header = (reader.ReadLine() ?? "").Split('|');
+            }
+            // Recovery replaces this journal, so release the read handle before yielding.
+            if (header.Length == 8 && header[5].Length > 0 &&
+                Read(file, header[1], null).Pending.Length > 0)
+                yield return header[1];
+        }
+    }
+
+    public bool Recover(Func<string, bool> confirm)
+    {
+        CheckParents(store);
+        if (!Exists(store)) return false;
+        Index state = Read(stateFile, Game, null);
+        if (String.IsNullOrEmpty(state.Pending)) return false;
+        if (!confirm("Обнаружена незавершённая операция в " + Game +
+            ".\nВосстановить состояние перед ней? Задача и ярлык не меняются."))
+            throw new IOException("Завершите восстановление перед следующей операцией.");
+        string snapshot = Path.Combine(store, state.Pending, "before");
+        Index before = LoadSnapshot(snapshot, state.SnapshotHash);
+        string currentExe = BuildIdentity(Game);
+        if (currentExe != before.ExeHash)
+        {
+            if (!confirm("Версия APB изменилась или резервная копия создана старой версией VibeConfig. " +
+                "Откат поверх другой сборки заблокирован.\n" +
+                "Сначала выполните Repair в официальном лаунчере и закройте его.\n" +
+                "Если Repair уже завершён, архивировать старый журнал без изменения игровых файлов?"))
+                throw new IOException("Восстановление отложено. Снимок сохранён: " + snapshot);
+            CheckGame(Game);
+            Require(BuildIdentity(Game) == currentExe, "Версия APB изменилась повторно");
+            Index obsoletePlan = Read(Path.Combine(store, state.Pending, "plan"), Game, state.PlanHash);
+            foreach (string key in obsoletePlan.Keys) CleanTemporary(key, state.Pending);
+            ArchiveStore();
+            return true;
+        }
+        Undo(state, currentExe);
+        return true;
+    }
+
+    void Undo(Index state, string expectedExe)
+    {
+        string transaction = Path.Combine(store, state.Pending);
+        string snapshot = Path.Combine(transaction, "before");
+        Index before = LoadSnapshot(snapshot, state.SnapshotHash);
+        Index plan = Read(Path.Combine(transaction, "plan"), Game, state.PlanHash);
+        CheckGame(Game);
+        Require(BuildIdentity(Game) == expectedExe, "Во время операции изменилась версия APB");
+        // A failed or interrupted write can leave a mixture of old and new files.
+        // Never replace a third version produced by another program.
+        var errors = new List<string>();
+        foreach (string key in Ordered(plan, before))
+        {
+            try
+            {
+                CleanTemporary(key, state.Pending);
+                string current = Value(Game, key);
+                if (current == before.At(key)) continue;
+                Require(current == plan[key], key);
+                WriteChange(snapshot, key, current, before.At(key), state.Pending);
+            }
+            catch (Exception ex) { errors.Add(key + ": " + ex.Message); }
+        }
+        if (errors.Count > 0) throw new IOException("Снимок: " + snapshot + "\n" + String.Join("\n", errors.ToArray()));
+        state.Pending = state.SnapshotHash = state.PlanHash = null;
+        Save(stateFile, Game, state);
+    }
+
+    // Create parent directories first. Remove empty directories last, deepest first.
+    static IEnumerable<string> Ordered(Index changes, Index desired)
+    {
+        var remove = new List<string>();
+        foreach (string name in changes.Keys)
+        {
+            if (desired.At(name) == Folder) yield return name;
+            else if (desired.At(name) == Missing) remove.Add(name);
+            else yield return name;
+        }
+        remove.Reverse();
+        foreach (string name in remove) yield return name;
+    }
+
+    // Per-transaction temporary files are deterministic and can be recovered
+    // even when the process ended before reaching its finally block.
+    string TemporaryPath(string name, string transactionId)
+    {
+        Guid.ParseExact(transactionId, "N");
+        ValidateName(name);
+        string target = CheckedPath(Game, name);
+        return Path.Combine(Path.GetDirectoryName(target),
+            "VibeConfig-" + transactionId + "-" + Digest(name.ToUpperInvariant()).Substring(0, 16) + ".tmp");
+    }
+
+    void CleanTemporary(string name, string transactionId)
+    {
+        string path = TemporaryPath(name, transactionId);
+        if (!Exists(path)) return;
+        Require((File.GetAttributes(path) & FileAttributes.Directory) == 0, path);
+        File.Delete(path);
+        Require(!Exists(path), path);
+    }
+
+    void WriteChange(string source, string name, string from, string to, string transactionId)
+    {
+        CheckGame(Game);
+        string file = CheckedPath(Game, name);
+        Require(Value(Game, name) == from, file);
+        if (to == Folder)
+        {
+            Require(from == Missing, file);
+            Directory.CreateDirectory(file);
+        }
+        else if (to == Missing)
+        {
+            Require(from != Missing, file);
+            if (from == Folder)
+            {
+                if (Directory.GetFileSystemEntries(file).Length != 0) return;
+                Directory.Delete(file);
+            }
+            else File.Delete(file);
+        }
+        else
+        {
+            Require(from != Folder && Directory.Exists(Path.GetDirectoryName(file)), file);
+            string temp = TemporaryPath(name, transactionId);
+            Require(!Exists(temp), temp);
+            bool created = false;
+            try
+            {
+                Copy(CheckedPath(source, name), temp, to, delegate { created = true; });
+                Require(Value(Game, name) == from, file);
+                if (from == Missing) File.Move(temp, file);
+                else File.Replace(temp, file, null);
+            }
+            finally { if (created && Exists(temp)) CleanTemporary(name, transactionId); }
+        }
+        Require(Value(Game, name) == to, file);
+    }
+
+    string Stage(string transaction, string snapshot, Index before, Action<string> apply)
+    {
+        string stage = Path.Combine(transaction, "stage");
+        Directory.CreateDirectory(Path.Combine(stage, Config));
+        Directory.CreateDirectory(Path.Combine(stage, @"Engine\Config"));
+        foreach (var item in before)
+        {
+            if (item.Key.StartsWith(Ger + "\\", StringComparison.OrdinalIgnoreCase) ||
+                item.Value == Folder || item.Value == Missing) continue;
+            Copy(Path.Combine(snapshot, item.Key), Path.Combine(stage, item.Key), item.Value);
+        }
+        apply(stage);
+        return stage;
+    }
+
+    static Index InstallPlan(Index before, Index staged, Index state, Index baseline, bool localization)
+    {
+        var plan = new Index();
+        foreach (var item in staged)
+        {
+            if (item.Value == Missing || item.Value == before.At(item.Key)) continue;
+            Require(item.Value != Folder || before.At(item.Key) == Missing, item.Key);
+            plan.Add(item.Key, item.Value);
+        }
+        // Keep unrelated GER entries, including user subdirectories, across presets.
+        if (localization)
+            foreach (var item in state)
+                if (item.Key.StartsWith(Ger + "\\", StringComparison.OrdinalIgnoreCase) &&
+                    item.Value != Missing && baseline.At(item.Key) == Missing &&
+                    before.At(item.Key) == item.Value && staged.At(item.Key) == Missing)
+                    plan[item.Key] = Missing;
+        return plan;
+    }
+
+    static Index RestorePlan(Index before, Index baseline, Index state, List<string> skipped)
+    {
+        var plan = new Index();
+        foreach (var item in state)
+        {
+            string key = item.Key;
+            string old = baseline.At(key);
+            string current = before.At(key);
+            if (current == old) continue;
+            if (old == Missing && current != item.Value)
+            {
+                skipped.Add(key);
+                continue;
+            }
+            plan.Add(key, old);
+            // An external launcher can remove an entire language folder.
+            if (old != Missing && key.StartsWith(Loc + "\\", StringComparison.OrdinalIgnoreCase))
+            {
+                if (before.At(Loc) == Missing) plan[Loc] = Folder;
+                if (key == Ger || key == Int) continue;
+                string parent = key.StartsWith(Ger + "\\", StringComparison.OrdinalIgnoreCase) ? Ger : Int;
+                if (before.At(parent) == Missing && baseline.At(parent) == Folder)
+                    plan[parent] = Folder;
+            }
+        }
+        return plan;
+    }
+
+    public string Run(bool restore, bool localization, Action<string> prepare, Func<string, bool> confirm, Action<string> report = null)
+    {
+        if (report != null) report("Проверка файлов...");
+        CheckGame(Game);
+        CheckParents(store);
+        if (!Exists(store) && (restore || gate.Length > 0))
+            throw new IOException("Для этой папки APB нет исходной копии.\n" + store);
+        Index state = null;
+        Index baseline = null;
+        if (Exists(store))
+        {
+            state = Read(stateFile, Game, null);
+            if (!String.IsNullOrEmpty(state.Pending))
+                throw new IOException("Сначала завершите восстановление.");
+            baseline = LoadSnapshot(original, state.OriginalHash);
+            if (restore && state.Count == 0) throw new IOException("Нет изменений VibeConfig для отката.");
+        }
+        Index before = Scan(Game);
+        before.ExeHash = BuildIdentity(Game);
+        if (state != null && (before.ExeHash != state.ExeHash || before.ExeHash != baseline.ExeHash))
+        {
+            if (restore)
+                throw new IOException("Откат заблокирован: резервная копия относится к другой или неизвестной сборке APB.\n" +
+                    "Используйте Repair в официальном лаунчере. Старая копия сохранена: " + original);
+            if (!confirm("Версия APB изменилась или прежняя копия не содержит информации о сборке.\n" +
+                "Сначала выполните Repair в официальном лаунчере, чтобы получить актуальные оригинальные файлы.\n" +
+                "Если Repair уже завершён и лаунчер закрыт, создать новую исходную копию текущих файлов? " +
+                "Прежняя резервная копия будет архивирована.")) return null;
+            CheckGame(Game);
+            Require(BuildIdentity(Game) == before.ExeHash, "Версия APB изменилась повторно");
+            ArchiveStore();
+            state = null;
+            baseline = null;
+            before = Scan(Game);
+            before.ExeHash = BuildIdentity(Game);
+        }
+        if (state == null)
+        {
+            if (report != null) report("Исходная копия...");
+            string init = store + "." + Guid.NewGuid().ToString("N");
+            state = new Index { ExeHash = before.ExeHash };
+            state.OriginalHash = Capture(Path.Combine(init, "original"), before);
+            Save(Path.Combine(init, "state"), Game, state);
+            Directory.Move(init, store);
+            baseline = LoadSnapshot(original, state.OriginalHash);
+        }
+
+        if (gate.Length == 0)
+        {
+            gate.WriteByte(1);
+            gate.Flush(true);
+        }
+        string id = Guid.NewGuid().ToString("N");
+        string transaction = Path.Combine(store, id);
+        string snapshot = Path.Combine(transaction, "before");
+        if (report != null) report("Резервная копия...");
+        string snapshotHash = Capture(snapshot, before);
+        string stage = Path.Combine(transaction, "stage");
+        try
+        {
+            if (report != null) report(restore ? "Подготовка отката..." : "Подготовка пресета...");
+            string source = restore ? original : Stage(transaction, snapshot, before, prepare);
+            return Commit(restore, localization, confirm, state, baseline, before, id, source, snapshotHash, report);
+        }
+        finally
+        {
+            // The staged preset is disposable. Keep both verified snapshots and the journal.
+            try
+            {
+                CheckParents(stage);
+                if (Directory.Exists(stage)) Directory.Delete(stage, true);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    string Commit(bool restore, bool localization, Func<string, bool> confirm, Index state,
+        Index baseline, Index before, string id, string source, string snapshotHash, Action<string> report)
+    {
+        string transaction = Path.Combine(store, id);
+        string snapshot = Path.Combine(transaction, "before");
+        var skipped = new List<string>();
+        Index plan = restore ? RestorePlan(before, baseline, state, skipped)
+            : InstallPlan(before, Scan(source), state, baseline, localization);
+        var conflicts = new List<string>();
+        foreach (string key in state.Keys)
+            if (before.At(key) != state[key]) conflicts.Add(key);
+        foreach (string key in plan.Keys)
+        {
+            if (before.At(key) == baseline.At(key)) continue;
+            if (state.ContainsKey(key) && state[key] != Missing) continue;
+            if (baseline.At(key) == Missing && before.At(key) != Folder)
+                throw new IOException("После создания копии появился сторонний файл. Сохраните его отдельно: " + key);
+            conflicts.Add(key);
+        }
+        if (restore && !confirm("Откатить изменения VibeConfig в папке\n" + Game +
+            "?\n" + original + "\nИсходная копия от " + DateTime.Parse(baseline.Date, System.Globalization.CultureInfo.InvariantCulture).ToLocalTime() +
+            ". Будут возвращены изменённые файлы и удалены созданные VibeConfig.\nЗадача и ярлык APB не меняются."))
+            return null;
+        if (before.ExeHash != state.ExeHash || before.ExeHash != baseline.ExeHash || conflicts.Count > 0)
+        {
+            string details = String.Join("\n", conflicts.GetRange(0, Math.Min(8, conflicts.Count)).ToArray());
+            if (!confirm("APB или файлы конфигурации изменились после копирования. Возможна другая версия игры.\n" +
+                details + "\nСнимок текущих файлов:\n" + snapshot + "\n" +
+                (restore ? "Отдельно подтвердите восстановление старой копии поверх текущих файлов." :
+                "Применить пресет поверх текущих файлов? Исходная копия останется прежней.")))
+                return null;
+        }
+
+        // Confirm both the data and the live preconditions after any modal dialogs.
+        if (report != null) report("Проверка плана...");
+        string planHash = Save(Path.Combine(transaction, "plan"), Game, plan);
+        Read(Path.Combine(transaction, "plan"), Game, planHash);
+        LoadSnapshot(snapshot, snapshotHash);
+        LoadSnapshot(original, state.OriginalHash);
+        Verify(source, plan);
+        CheckGame(Game);
+        Require(BuildIdentity(Game) == before.ExeHash, "Версия APB изменилась перед применением");
+        foreach (string key in plan.Keys)
+        {
+            Require(Value(Game, key) == before.At(key), key);
+            // The journal owns only these previously nonexistent names.
+            Require(!Exists(TemporaryPath(key, id)), key);
+        }
+
+        state.Pending = id;
+        state.SnapshotHash = snapshotHash;
+        state.PlanHash = planHash;
+        Save(stateFile, Game, state);
+        try
+        {
+            Index journal = Read(stateFile, Game, null);
+            Require(journal.Pending == id && journal.PlanHash == planHash && journal.SnapshotHash == snapshotHash, stateFile);
+            var next = new Index { OriginalHash = state.OriginalHash, ExeHash = before.ExeHash };
+            if (!restore)
+                foreach (var item in state) next.Add(item.Key, item.Value);
+            int processed = 0;
+            if (report != null) report("Запись 0/" + plan.Count);
+            foreach (string key in Ordered(plan, plan))
+            {
+                WriteChange(source, key, before.At(key), plan[key], id);
+                if (!restore) next[key] = plan[key];
+                processed++;
+                if (report != null) report("Запись " + processed + "/" + plan.Count);
+            }
+            if (report != null) report("Проверка результата...");
+            CheckGame(Game);
+            Require(BuildIdentity(Game) == before.ExeHash, "Версия APB изменилась во время применения");
+            foreach (var item in plan)
+            {
+                if (item.Value == Missing && before.At(item.Key) == Folder) continue;
+                Require(Value(Game, item.Key) == item.Value, item.Key);
+            }
+            Save(stateFile, Game, next);
+        }
+        catch (Exception failure)
+        {
+            if (report != null) report("Автоматический откат...");
+            try { Undo(state, before.ExeHash); }
+            catch (Exception recovery)
+            {
+                throw new IOException("Ошибка операции: " + failure.Message +
+                    "\nНе удалось завершить автоматический откат: " + recovery.Message +
+                    "\nСнимок сохранён: " + snapshot + "\nПовторите восстановление при запуске.", recovery);
+            }
+            throw new IOException("Предыдущее состояние восстановлено.\n" + failure.Message, failure);
+        }
+        return skipped.Count == 0 ? "Операция завершена." :
+            "Сохранены файлы, изменённые другими программами:\n" + String.Join("\n", skipped.ToArray());
+    }
+}
+
 sealed class NamePrompt : Form
 {
     readonly TextBox box = new TextBox();
+    readonly SkinCombo existing = new SkinCombo();
+    readonly SkinRadio replace = new SkinRadio();
+    readonly SkinRadio create = new SkinRadio();
+    public bool OverwriteExisting { get { return replace.Checked; } }
     public string PresetName
     {
-        get { return box.Text; }
-        set { box.Text = value ?? ""; }
+        get { return replace.Checked ? existing.SelectedItem as string : box.Text; }
     }
 
-    public NamePrompt(Look look)
+    public NamePrompt(Look look, List<string> names, string selected)
     {
         Text = "Сохранить пресет";
         FormBorderStyle = FormBorderStyle.FixedDialog;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(380, 148);
+        ClientSize = new Size(420, 244);
         MaximizeBox = false;
         MinimizeBox = false;
         ShowInTaskbar = false;
         Font = new Font(look.FontName, 10);
 
-        var label = new Label();
-        label.Text = "Название пресета";
-        label.Left = 18;
-        label.Top = 16;
-        label.AutoSize = true;
+        replace.Text = "Обновить существующий пресет";
+        replace.SetBounds(18, 16, 384, 24);
+        existing.SetBounds(18, 46, 384, 30);
+        foreach (string name in names) existing.Items.Add(name);
+        if (names.Count > 0) existing.SelectedIndex = 0;
+        create.Text = "Сохранить как новый";
+        create.SetBounds(18, 100, 384, 24);
 
         box.Left = 18;
-        box.Top = 44;
-        box.Width = 344;
+        box.Top = 132;
+        box.Width = 384;
         box.Height = 28;
 
-        var ok = new Button();
+        var ok = new SkinButton();
         ok.Text = "Сохранить";
-        ok.Left = 146;
-        ok.Top = 96;
+        ok.Left = 188;
+        ok.Top = 192;
         ok.Width = 110;
         ok.Height = 32;
+        ok.Accent = true;
         ok.DialogResult = DialogResult.OK;
         ok.FlatStyle = FlatStyle.Flat;
         ok.FlatAppearance.BorderSize = 0;
 
-        var cancel = new Button();
+        var cancel = new SkinButton();
         cancel.Text = "Отмена";
-        cancel.Left = 264;
-        cancel.Top = 96;
+        cancel.Left = 304;
+        cancel.Top = 192;
         cancel.Width = 98;
         cancel.Height = 32;
         cancel.DialogResult = DialogResult.Cancel;
@@ -2237,7 +3467,6 @@ sealed class NamePrompt : Form
 
         BackColor = back;
         ForeColor = text;
-        label.ForeColor = mute;
         box.BackColor = field;
         box.ForeColor = text;
         box.BorderStyle = BorderStyle.FixedSingle;
@@ -2248,10 +3477,30 @@ sealed class NamePrompt : Form
 
         AcceptButton = ok;
         CancelButton = cancel;
-        Controls.Add(label);
+        Controls.Add(replace);
+        Controls.Add(existing);
+        Controls.Add(create);
         Controls.Add(box);
         Controls.Add(ok);
         Controls.Add(cancel);
+        existing.BackColor = field;
+        existing.ForeColor = text;
+        replace.ForeColor = create.ForeColor = text;
+        replace.BackColor = create.BackColor = back;
+        replace.Enabled = names.Count > 0;
+        if (selected != null && names.Contains(selected))
+        {
+            existing.SelectedItem = selected;
+            replace.Checked = true;
+        }
+        else create.Checked = true;
+        Action refresh = () => { existing.Enabled = replace.Checked; box.Enabled = create.Checked; ok.Enabled = replace.Checked ? existing.SelectedIndex >= 0 : !String.IsNullOrWhiteSpace(box.Text); };
+        replace.CheckedChanged += (s, e) => refresh();
+        create.CheckedChanged += (s, e) => refresh();
+        existing.SelectedIndexChanged += (s, e) => refresh();
+        box.TextChanged += (s, e) => refresh();
+        Shown += (s, e) => { Skin.WindowLook(this, look.Id == "hoshinima"); if (create.Checked) box.Focus(); else existing.Focus(); };
+        refresh();
     }
 }
 
@@ -2287,6 +3536,8 @@ sealed class Look
         {
             Make("normal", "Обычный", "Segoe UI", false, false,
                 C(16,18,22), C(28,31,38), C(36,40,48), C(22,24,30), C(236,238,242), C(156,164,176), C(255,122,48), C(58,64,76), C(48,54,64), C(64,70,82), C(12,13,16)),
+            Make("hoshinima", "HOSHINIMA", "Segoe UI", false, true,
+                C(3,3,4), C(9,9,11), C(9,9,11), C(5,5,6), C(202,202,207), C(146,146,152), C(247,45,52), C(91,91,98), C(25,11,13), C(45,12,15), C(3,3,4)),
             Make("terminal", "Терминал", "Consolas", true, false,
                 C(6,10,8), C(10,16,12), C(14,22,16), C(4,8,6), C(196,232,196), C(110,160,120), C(72,220,112), C(28,52,34), C(20,40,26), C(28,64,38), C(4,8,6)),
             Make("dock", "Плавающий док", "Segoe UI", false, true,
@@ -2464,6 +3715,7 @@ sealed class PersonalizeForm : Form
         Controls.Add(close);
         BuildStyles();
         PaintLook();
+        Shown += (s, e) => Skin.WindowLook(this, owner.CurrentLook.Id == "hoshinima");
     }
 
     void BuildStyles()
@@ -2566,6 +3818,7 @@ sealed class PersonalizeForm : Form
         close.ForeColor = Color.White;
         aurora.ForeColor = owner.CurrentColor("text");
         aurora.BackColor = owner.CurrentColor("back");
+        aurora.Text = look.Id == "hoshinima" ? "Цифровой дождь" : "Фон «Аврора»";
         foreach (Control child in Controls)
         {
             if (child is Label)
@@ -2581,11 +3834,160 @@ sealed class PersonalizeForm : Form
             swatchNames[i].BackColor = owner.CurrentColor("back");
         }
         styles.Invalidate(true);
-        Skin.Set(owner.CurrentColor("back"), look.Panel, look.Card, look.Field, owner.CurrentColor("text"), owner.CurrentColor("mute"), owner.CurrentColor("accent"), owner.CurrentColor("line"), owner.CurrentColor("hover"), owner.CurrentColor("press"), look.Square);
+        Skin.Set(owner.CurrentColor("back"), look.Panel, look.Card, look.Field, owner.CurrentColor("text"), owner.CurrentColor("mute"), owner.CurrentColor("accent"), owner.CurrentColor("line"), owner.CurrentColor("hover"), owner.CurrentColor("press"), look.Square, look.Id == "hoshinima");
+        Skin.WindowLook(this, Skin.Hud);
+        Skin.Clip(reset);
+        Skin.Clip(close);
         reset.Invalidate();
         close.Invalidate();
         aurora.Invalidate();
     }
+}
+
+sealed class QualitySteps : HudPanel
+{
+    readonly SkinButton[] choices = new SkinButton[5];
+    readonly string[] labels = { "Минимальная", "Низкая", "Средняя", "Высокая", "Максимум" };
+    int selected = 2;
+    public event EventHandler SelectedIndexChanged;
+    public QualitySteps()
+    {
+        DoubleBuffered = true;
+        for (int i = 0; i < choices.Length; i++)
+        {
+            int index = i;
+            var button = new SkinButton { TabStop = true, TabIndex = i };
+            button.Click += (s, e) => SelectedIndex = index;
+            button.KeyDown += (s, e) => {
+                if (e.KeyCode != Keys.Left && e.KeyCode != Keys.Right) return;
+                SelectedIndex = Math.Max(0, Math.Min(4, index + (e.KeyCode == Keys.Right ? 1 : -1)));
+                choices[SelectedIndex].Focus();
+                e.Handled = true; e.SuppressKeyPress = true;
+            };
+            choices[i] = button;
+            Controls.Add(button);
+        }
+        RefreshChoices();
+    }
+    public int SelectedIndex
+    {
+        get { return selected; }
+        set {
+            int next = Math.Max(0, Math.Min(4, value));
+            if (next == selected) return;
+            selected = next;
+            RefreshChoices();
+            if (SelectedIndexChanged != null) SelectedIndexChanged(this, EventArgs.Empty);
+        }
+    }
+    public void SetLabels(string[] names)
+    {
+        for (int i = 0; i < labels.Length && i < names.Length; i++) labels[i] = names[i];
+        RefreshChoices();
+    }
+    void RefreshChoices()
+    {
+        for (int i = 0; i < choices.Length; i++)
+        {
+            choices[i].Accent = i == selected;
+            choices[i].Text = (i == selected ? "✓ " : "") + labels[i];
+            choices[i].AccessibleName = labels[i] + (i == selected ? ", выбрано" : "");
+            choices[i].Invalidate();
+        }
+    }
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        if (choices == null || choices[0] == null) return;
+        const int gap = 4;
+        int usable = Math.Max(5, Width - gap * 4);
+        int x = 0;
+        for (int i = 0; i < choices.Length; i++)
+        {
+            if (choices[i] == null) continue;
+            int width = usable * (i + 1) / 5 - usable * i / 5;
+            choices[i].SetBounds(x, 0, width, Height);
+            x += width + gap;
+        }
+    }
+}
+
+sealed class BufferedPage : Panel
+{
+    public BufferedPage()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+    }
+    protected override CreateParams CreateParams
+    {
+        get { CreateParams p = base.CreateParams; p.Style |= 0x02000000; return p; }
+    }
+}
+
+// Draw only the shared background tile, never invoke the parent's painting code.
+class HudPanel : Panel
+{
+    public HudPanel()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+    }
+    protected override CreateParams CreateParams
+    {
+        get { CreateParams p = base.CreateParams; p.Style |= 0x02000000; return p; }
+    }
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        if (!Skin.DrawHudBackground(this, e.Graphics)) base.OnPaintBackground(e);
+    }
+}
+
+sealed class HudLabel : Label
+{
+    public HudLabel()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+    }
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        if (!Skin.DrawHudBackground(this, e.Graphics)) base.OnPaintBackground(e);
+    }
+}
+
+// Only hovered HUD controls animate; the timers are idle otherwise.
+sealed class HudMotion : IDisposable
+{
+    readonly Control control;
+    readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
+    bool hovering;
+    float value;
+    public float Amount { get { return Skin.Hud && control.Enabled ? value : 0; } }
+    public HudMotion(Control control)
+    {
+        this.control = control;
+        timer.Interval = 16;
+        timer.Tick += (s, e) => Step();
+        control.MouseEnter += (s, e) => { hovering = true; Start(); };
+        control.MouseLeave += (s, e) => { hovering = false; Start(); };
+        control.EnabledChanged += (s, e) => Start();
+        control.GotFocus += (s, e) => control.Invalidate();
+        control.LostFocus += (s, e) => control.Invalidate();
+        control.Disposed += (s, e) => Dispose();
+    }
+    void Start()
+    {
+        if (!Skin.Hud || !control.Enabled) { value = 0; timer.Stop(); control.Invalidate(); return; }
+        timer.Start();
+    }
+    internal void Step()
+    {
+        if (!Skin.Hud || !control.Enabled || control.IsDisposed)
+        { value = 0; timer.Stop(); return; }
+        float target = hovering ? 1f : 0f;
+        value = Math.Max(0f, Math.Min(1f, value + (hovering ? 0.095f : -0.11f)));
+        if (Math.Abs(value - target) < 0.001f) timer.Stop();
+        control.Invalidate();
+    }
+    public void Dispose() { timer.Stop(); timer.Dispose(); }
 }
 
 static class Skin
@@ -2601,9 +4003,17 @@ static class Skin
     public static Color Hover = Color.FromArgb(48, 54, 64);
     public static Color Press = Color.FromArgb(64, 70, 82);
     public static bool Square;
+    public static bool Hud;
     public static int Radius { get { return Square ? 0 : 8; } }
 
-    public static void Set(Color back, Color panel, Color card, Color field, Color text, Color mute, Color accent, Color line, Color hover, Color press, bool square)
+    public static bool DrawHudBackground(Control control, Graphics graphics)
+    {
+        if (!Hud) return false;
+        var form = control.FindForm() as MainForm;
+        return form != null && form.PaintHudControlBackground(control, graphics);
+    }
+
+    public static void Set(Color back, Color panel, Color card, Color field, Color text, Color mute, Color accent, Color line, Color hover, Color press, bool square, bool hud = false)
     {
         Back = back;
         Panel = panel;
@@ -2616,12 +4026,33 @@ static class Skin
         Hover = hover;
         Press = press;
         Square = square;
+        Hud = hud;
+    }
+
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+    static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+
+    public static void WindowLook(Form form, bool hud)
+    {
+        if (!form.IsHandleCreated) return;
+        try
+        {
+            int dark = hud ? 1 : 0;
+            if (DwmSetWindowAttribute(form.Handle, 20, ref dark, 4) != 0)
+                DwmSetWindowAttribute(form.Handle, 19, ref dark, 4);
+            int caption = hud ? 0x00040404 : -1;
+            int captionText = hud ? 0x00cfcaca : -1;
+            DwmSetWindowAttribute(form.Handle, 35, ref caption, 4);
+            DwmSetWindowAttribute(form.Handle, 36, ref captionText, 4);
+        }
+        catch (DllNotFoundException) { }
+        catch (EntryPointNotFoundException) { }
     }
 
     public static void Clip(Control control)
     {
         if (control.Width <= 2 || control.Height <= 2) return;
-        if (Square)
+        if (Square || (Hud && control is SkinButton))
         {
             control.Region = null;
             return;
@@ -2638,13 +4069,42 @@ static class Skin
             path.AddRectangle(bounds);
             return path;
         }
-        int d = radius * 2;
+        int d = Math.Min(radius * 2, Math.Min(bounds.Width, bounds.Height));
         path.AddArc(bounds.X, bounds.Y, d, d, 180, 90);
         path.AddArc(bounds.Right - d, bounds.Y, d, d, 270, 90);
         path.AddArc(bounds.Right - d, bounds.Bottom - d, d, d, 0, 90);
         path.AddArc(bounds.X, bounds.Bottom - d, d, d, 90, 90);
         path.CloseFigure();
         return path;
+    }
+
+    public static void Reticle(Graphics g, Rectangle bounds, float amount, bool compact)
+    {
+        if (amount <= 0.001f || bounds.Width < 6 || bounds.Height < 6) return;
+        float eased = 1f - (1f - amount) * (1f - amount);
+        int gap = (int)Math.Round(eased * (compact ? 1 : 4));
+        bounds.Inflate(-gap, -gap);
+        int length = Math.Max(2, Math.Min(compact ? 4 : 10, Math.Min(bounds.Width, bounds.Height) / 3));
+        using (var pen = new Pen(Color.FromArgb((int)(80 + eased * 175), Accent), compact ? 1.2f : 1.7f))
+        {
+            int x = bounds.Left, y = bounds.Top, r = bounds.Right, b = bounds.Bottom;
+            g.DrawLines(pen, new Point[] { new Point(x, y + length), new Point(x, y), new Point(x + length, y) });
+            g.DrawLines(pen, new Point[] { new Point(r - length, y), new Point(r, y), new Point(r, y + length) });
+            g.DrawLines(pen, new Point[] { new Point(x, b - length), new Point(x, b), new Point(x + length, b) });
+            g.DrawLines(pen, new Point[] { new Point(r - length, b), new Point(r, b), new Point(r, b - length) });
+        }
+    }
+
+    internal static Point IndicatorCenter(int height)
+    {
+        return new Point(10, height / 2);
+    }
+
+    internal static Rectangle IndicatorReticle(int height)
+    {
+        Point center = IndicatorCenter(height);
+        int half = Math.Min(9, Math.Max(2, height / 2 - 1));
+        return new Rectangle(center.X - half, center.Y - half, half * 2, half * 2);
     }
 }
 
@@ -2653,13 +4113,15 @@ sealed class SkinButton : Button
     bool hover;
     bool press;
     public bool Accent;
+    readonly HudMotion motion;
 
     public SkinButton()
     {
         FlatStyle = FlatStyle.Flat;
         FlatAppearance.BorderSize = 0;
-        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true);
         Cursor = Cursors.Hand;
+        motion = new HudMotion(this);
         Resize += (s, e) => Skin.Clip(this);
     }
 
@@ -2673,7 +4135,24 @@ sealed class SkinButton : Button
     {
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         Color parent = Parent != null ? Parent.BackColor : Skin.Back;
-        e.Graphics.Clear(parent);
+        if (!Skin.DrawHudBackground(this, e.Graphics)) e.Graphics.Clear(parent == Color.Transparent ? Skin.Card : parent);
+        if (Skin.Hud)
+        {
+            Rectangle frame = new Rectangle(4, 3, Math.Max(1, Width - 9), Math.Max(1, Height - 7));
+            bool active = Enabled && (Accent || Focused);
+            if (press && Enabled)
+            {
+                using (var path = Skin.Round(frame, frame.Height / 2))
+                using (var brush = new SolidBrush(Skin.Press)) e.Graphics.FillPath(brush, path);
+            }
+            Color ink = !Enabled ? Skin.Mute : active ? Skin.Accent : Skin.Text;
+            Rectangle label = new Rectangle(10, 0, Math.Max(1, Width - 20), Height);
+            TextRenderer.DrawText(e.Graphics, Text, Font, label, ink, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            if (Enabled && Focused && ShowFocusCues && !hover)
+                ControlPaint.DrawFocusRectangle(e.Graphics, new Rectangle(7, 4, Math.Max(1, Width - 14), Math.Max(1, Height - 8)), Skin.Mute, parent == Color.Transparent ? Skin.Card : parent);
+            if (Enabled) Skin.Reticle(e.Graphics, new Rectangle(1, 1, Width - 3, Height - 3), motion.Amount, false);
+            return;
+        }
         Color fill = Accent ? Skin.Accent : Skin.Card;
         if (!Enabled) fill = Skin.Line;
         else if (press) fill = Accent ? Skin.Press : Skin.Press;
@@ -2695,12 +4174,14 @@ sealed class SkinButton : Button
 
 sealed class SkinCheck : CheckBox
 {
+    readonly HudMotion motion;
     public SkinCheck()
     {
-        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true);
         AutoSize = false;
         Height = 24;
         Cursor = Cursors.Hand;
+        motion = new HudMotion(this);
     }
 
     protected override void OnCheckedChanged(EventArgs e) { Invalidate(); base.OnCheckedChanged(e); }
@@ -2709,11 +4190,27 @@ sealed class SkinCheck : CheckBox
     protected override void OnPaint(PaintEventArgs e)
     {
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        e.Graphics.Clear(Parent != null ? Parent.BackColor : Skin.Card);
+        if (!Skin.DrawHudBackground(this, e.Graphics))
+            e.Graphics.Clear(Parent != null && Parent.BackColor != Color.Transparent ? Parent.BackColor : Skin.Card);
         Rectangle box = new Rectangle(1, (Height - 16) / 2, 16, 16);
+        if (Skin.Hud)
+        {
+            Point center = Skin.IndicatorCenter(Height);
+            if (Checked)
+                using (var pen = new Pen(Enabled ? Skin.Accent : Skin.Mute, 1.8f))
+                    e.Graphics.DrawLines(pen, new Point[] { new Point(center.X - 5, center.Y), new Point(center.X - 1, center.Y + 4), new Point(center.X + 5, center.Y - 4) });
+            else
+                using (var pen = new Pen(Enabled ? Skin.Line : Skin.Mute, 1.5f))
+                    e.Graphics.DrawLine(pen, center.X - 3, center.Y, center.X + 3, center.Y);
+            TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle(24, 0, Math.Max(1, Width - 26), Height), Enabled ? Skin.Text : Skin.Mute, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            if (Enabled && Focused && ShowFocusCues)
+                ControlPaint.DrawFocusRectangle(e.Graphics, new Rectangle(22, 2, Math.Max(1, Width - 24), Math.Max(1, Height - 4)), Skin.Mute, Skin.Panel);
+            if (Enabled) Skin.Reticle(e.Graphics, Skin.IndicatorReticle(Height), motion.Amount, true);
+            return;
+        }
         using (var path = Skin.Round(box, Skin.Square ? 0 : 4))
-        using (var brush = new SolidBrush(Checked ? Skin.Accent : Skin.Field))
-        using (var pen = new Pen(Checked ? Skin.Accent : Skin.Line))
+        using (var brush = new SolidBrush(Checked ? (Enabled ? Skin.Accent : Skin.Mute) : Skin.Field))
+        using (var pen = new Pen(Checked && Enabled ? Skin.Accent : Skin.Line))
         {
             e.Graphics.FillPath(brush, path);
             e.Graphics.DrawPath(pen, path);
@@ -2784,12 +4281,14 @@ sealed class SkinCombo : ComboBox
 
 sealed class SkinRadio : RadioButton
 {
+    readonly HudMotion motion;
     public SkinRadio()
     {
-        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true);
         AutoSize = false;
         Height = 22;
         Cursor = Cursors.Hand;
+        motion = new HudMotion(this);
     }
 
     protected override void OnCheckedChanged(EventArgs e) { Invalidate(); base.OnCheckedChanged(e); }
@@ -2798,17 +4297,33 @@ sealed class SkinRadio : RadioButton
     protected override void OnPaint(PaintEventArgs e)
     {
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        e.Graphics.Clear(Parent != null ? Parent.BackColor : Skin.Card);
+        if (!Skin.DrawHudBackground(this, e.Graphics))
+            e.Graphics.Clear(Parent != null && Parent.BackColor != Color.Transparent ? Parent.BackColor : Skin.Card);
         Rectangle circle = new Rectangle(1, (Height - 14) / 2, 14, 14);
+        if (Skin.Hud)
+        {
+            Point center = Skin.IndicatorCenter(Height);
+            if (Checked)
+                using (var brush = new SolidBrush(Enabled ? Skin.Accent : Skin.Mute))
+                    e.Graphics.FillEllipse(brush, center.X - 4, center.Y - 4, 8, 8);
+            else
+                using (var brush = new SolidBrush(Enabled ? Skin.Line : Skin.Mute))
+                    e.Graphics.FillEllipse(brush, center.X - 2, center.Y - 2, 4, 4);
+            TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle(20, 0, Math.Max(1, Width - 22), Height), Enabled ? Skin.Text : Skin.Mute, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            if (Enabled && Focused && ShowFocusCues)
+                ControlPaint.DrawFocusRectangle(e.Graphics, new Rectangle(18, 2, Math.Max(1, Width - 20), Math.Max(1, Height - 4)), Skin.Mute, Skin.Panel);
+            if (Enabled) Skin.Reticle(e.Graphics, Skin.IndicatorReticle(Height), motion.Amount, true);
+            return;
+        }
         using (var brush = new SolidBrush(Skin.Field))
-        using (var pen = new Pen(Checked ? Skin.Accent : Skin.Line))
+        using (var pen = new Pen(Checked && Enabled ? Skin.Accent : Skin.Line))
         {
             e.Graphics.FillEllipse(brush, circle);
             e.Graphics.DrawEllipse(pen, circle);
         }
         if (Checked)
         {
-            using (var brush = new SolidBrush(Skin.Accent))
+            using (var brush = new SolidBrush(Enabled ? Skin.Accent : Skin.Mute))
                 e.Graphics.FillEllipse(brush, circle.X + 3, circle.Y + 3, 8, 8);
         }
         Color text = Enabled ? Skin.Text : Skin.Mute;
