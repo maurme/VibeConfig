@@ -5,3 +5,6 @@ APB Config by Hoshinima.new.exe
 gamepath.txt
 lastpreset.txt
 theme.txt
+Presets/*.ini
+!Presets/HOSHINIMA.ini
+*.tmp
