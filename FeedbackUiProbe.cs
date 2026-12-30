@@ -41,6 +41,58 @@ static class FeedbackUiProbe
         foreach (Form f in Application.OpenForms) if (f.GetType().Name == "FeedbackDialog") return f;
         return null;
     }
+    static void CheckPreview(Form main, Type mainType)
+    {
+        string fixture = Path.Combine(Path.GetTempPath(), "VibePreviewUi-" + Guid.NewGuid().ToString("N"));
+        var gameBox = Field<TextBox>(main, "gameBox");
+        string oldGame = gameBox.Text;
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(fixture, "Binaries"));
+            Directory.CreateDirectory(Path.Combine(fixture, @"APBGame\Config"));
+            File.WriteAllText(Path.Combine(fixture, @"Binaries\APB.exe"), "synthetic fixture only");
+            File.WriteAllText(Path.Combine(fixture, "Patches.xml"), "<Patches><Patch Name=\"Client\" Version=\"1.34.0.1\" /></Patches>");
+            string ini = Path.Combine(fixture, @"APBGame\Config\APBMachineOptions.ini");
+            string original = "[SystemSettings]\r\nVideoQuality=1\r\nOther=preserve\r\n";
+            File.WriteAllText(ini, original);
+            gameBox.Text = fixture;
+            var preview = Field<Button>(main, "previewChanges");
+            var boxes = Field<CheckBox[]>(main, "boxes");
+            Check(preview.Visible && !preview.Enabled && preview.Right < Field<Button>(main, "feedbackButton").Left, "preview is visible, unclipped and off with no selected modules");
+            mainType.GetMethod("OpenSection", Members).Invoke(main, new object[] { 1 });
+            var gfx = Field<ComboBox>(main, "gfxPack");
+            gfx.SelectedIndex = gfx.Items.Count - 1;
+            var quality = Field<Control>(main, "gfxQuality");
+            quality.GetType().GetProperty("SelectedIndex", Members).SetValue(quality, 2, null);
+            boxes[1].Checked = true;
+            Check(preview.Enabled && boxes[1].Enabled, "standard graphics can be selected and enables real preview");
+            Exception error = null; bool modal = false; int ticks = 0;
+            using (var timer = new System.Windows.Forms.Timer())
+            {
+                timer.Interval = 200;
+                timer.Tick += (s,e) => {
+                    Form found = null;
+                    foreach (Form f in Application.OpenForms) if (f != main && f.Text.Contains("проверка без записи")) { found = f; break; }
+                    if (found == null) { if (++ticks > 25) { timer.Stop(); SendKeys.SendWait("{ESC}"); } return; }
+                    timer.Stop(); modal = true;
+                    try
+                    {
+                        var details = found.Controls["planDetails"] as TextBox;
+                        Check(details != null && details.ReadOnly && details.Text.Contains("VideoQuality: 1 → 3") && found.Controls["planApply"] == null, "real preview dialog shows exact quality delta and offers no write action");
+                        Capture(found, "04-trust-preview.png");
+                    }
+                    catch (Exception ex) { error = ex; }
+                    finally { found.Close(); }
+                };
+                timer.Start(); preview.PerformClick(); timer.Stop();
+            }
+            if (error != null) throw error;
+            Check(modal && File.ReadAllText(ini) == original, "real preview button leaves mock game's file unchanged");
+            boxes[1].Checked = false;
+        }
+        finally { gameBox.Text = oldGame; if (Directory.Exists(fixture)) Directory.Delete(fixture, true); }
+    }
+
     [STAThread]
     public static void Main()
     {
@@ -113,6 +165,7 @@ static class FeedbackUiProbe
                 Check(opens == 3 && copied == details.Text && opened.Length <= 1900 && !opened.Contains("entry.21443583=") && result.Text.Contains("Вставьте"), "long report copies complete text and opens bounded prefill URL without report text");
                 dialog.Close();
             }
+            CheckPreview(main, mainType);
             main.Close();
         }
         Console.WriteLine("ALL FEEDBACK UI TESTS PASSED (NO NETWORK SUBMISSION)");

@@ -81,7 +81,7 @@ static class TrustPreviewTests
             string originalGer = "[HUDPopUpMenuItems]\r\nHUDPopUpMenuItems_Options_LocalisationText=Original options\r\nOther=untouched\r\n";
             File.WriteAllText(ger, originalGer, Encoding.Unicode);
             var plans = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase) {
-                { "HUDPopUpMenuItems.GER", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { { "HUDPopUpMenuItems_Options_LocalisationText", "Custom options" } } }
+                { "HUDPopUpMenuItems.GER", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { { "HUDPopUpMenuItems_Options_LocalisationText", LocalIconPatch.EncodeStyle("", "", "Custom options") } } }
             };
             using (var b = new GameBackup(fresh))
             {

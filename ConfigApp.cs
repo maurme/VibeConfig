@@ -2033,8 +2033,8 @@ sealed class MainForm : Form
 
     internal static bool VisualInstallFileAllowed(string name)
     {
-        return !String.IsNullOrEmpty(name) && Path.GetFileName(name) == name &&
-            name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 && name.IndexOf('/') < 0 && name.IndexOf('\\') < 0 &&
+        return !String.IsNullOrEmpty(name) && name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 &&
+            Path.GetFileName(name) == name && name.IndexOf('/') < 0 && name.IndexOf('\\') < 0 &&
             name.EndsWith(".GER", StringComparison.OrdinalIgnoreCase) && !ProtectedLocalizationFile(name) &&
             (String.Equals(name, "HUDPopUpMenuItems.GER", StringComparison.OrdinalIgnoreCase) ||
              String.Equals(name, "MarketplaceTimeLeft.GER", StringComparison.OrdinalIgnoreCase) || VisualTargetFile(name, false));
