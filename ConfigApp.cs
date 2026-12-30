@@ -89,6 +89,8 @@ sealed class MainForm : Form
     readonly System.Windows.Forms.Timer operationDoneTimer = new System.Windows.Forms.Timer();
     bool fileOperationBusy;
     readonly SkinButton themeButton = new SkinButton();
+    readonly SkinButton feedbackButton = new SkinButton();
+    readonly ToolTip feedbackTip = new ToolTip();
     readonly Panel left = new BufferedPage();
     readonly Panel right = new BufferedPage();
     readonly Panel locPanel = new HudPanel();
@@ -284,6 +286,19 @@ sealed class MainForm : Form
         themeButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         themeButton.Click += (s, e) => OpenPersonalization();
 
+        feedbackButton.Name = "feedbackButton";
+        feedbackButton.Text = "!";
+        feedbackButton.AccessibleName = "Обратная связь";
+        feedbackButton.AccessibleDescription = "Сообщить об ошибке или предложить улучшение";
+        feedbackButton.WarningIcon = true;
+        feedbackButton.Size = new Size(46, 36);
+        feedbackButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        feedbackButton.TabStop = true;
+        feedbackButton.Click += (s, e) => OpenFeedback();
+        feedbackTip.SetToolTip(feedbackButton, "Обратная связь: сообщить об ошибке или предложить улучшение");
+        feedbackTip.AutoPopDelay = 7000;
+        Disposed += (s, e) => feedbackTip.Dispose();
+
         left.Left = 24;
         left.Top = 222;
         left.Width = 220;
@@ -386,6 +401,7 @@ sealed class MainForm : Form
         Controls.Add(savePreset);
         Controls.Add(deletePreset);
         Controls.Add(themeButton);
+        Controls.Add(feedbackButton);
         Controls.Add(left);
         Controls.Add(right);
         right.Paint += (s, e) => PaintCard(right, e);
@@ -443,6 +459,8 @@ sealed class MainForm : Form
     {
         themeButton.Left = ClientSize.Width - themeButton.Width - 24;
         themeButton.Top = 28;
+        feedbackButton.Left = themeButton.Left - feedbackButton.Width - 8;
+        feedbackButton.Top = themeButton.Top;
         browse.Left = ClientSize.Width - browse.Width - 24;
         gameFrame.Width = browse.Left - gameFrame.Left - 12;
         gameBox.Width = gameFrame.Width - 20;
@@ -520,6 +538,7 @@ sealed class MainForm : Form
 
         themeButton.Text = "Персонализация";
         StyleButton(themeButton, card, text, hover, press);
+        StyleButton(feedbackButton, card, text, hover, press);
         StyleButton(browse, card, text, hover, press);
         StyleButton(repair, card, text, hover, press);
         StyleButton(rollback, card, text, hover, press);
@@ -797,6 +816,14 @@ sealed class MainForm : Form
         using (var brush = new SolidBrush(background)) g.FillRectangle(brush, surface.ClientRectangle);
         if (aurora) PaintRainLayer(surface, g);
         return true;
+    }
+
+    void OpenFeedback()
+    {
+        string version = "";
+        try { version = ReadText("version.txt"); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        using (var dialog = new FeedbackDialog(version, openSection, FeedbackLink.OpenInBrowser, Clipboard.SetText))
+            dialog.ShowDialog(this);
     }
 
     void OpenPersonalization()
@@ -6427,6 +6454,286 @@ sealed class GameBackup : IDisposable
     }
 }
 
+// Only a public responder URL and its public field identifiers belong here. No keys,
+// tokens, spreadsheet links, contact information, diagnostics or automatic submissions.
+static class FeedbackLink
+{
+    internal const string FormUrl = "https://docs.google.com/forms/d/e/1FAIpQLSdoVA3u4P3SWgUfiDi5qTPDn7Rk13tfHEzX3qqzf5DEOeui6Q/viewform";
+    internal const string TypeEntry = "entry.122097920";
+    internal const string CategoryEntry = "entry.1618347943";
+    internal const string DescriptionEntry = "entry.21443583";
+    internal const string VersionEntry = "entry.1522273257";
+    internal const int MaxDescriptionLength = 1000;
+    // Stay comfortably below legacy Windows/browser URL limits. Longer reports
+    // use an explicitly disclosed clipboard paste into the original Google form.
+    internal const int MaxUrlLength = 1900;
+    internal static readonly string[] Types = { "Сообщение об ошибке", "Предложение по улучшению" };
+    internal static readonly string[] Categories = {
+        "Производительность", "Графика", "Интерфейс", "Локализация и HUD", "Бинды", "Эффекты", "Программа",
+        "Установка и откат", "Обновление", "Прочее / общее"
+    };
+
+    internal static string CleanVersion(string value)
+    {
+        Version version;
+        if (String.IsNullOrEmpty(value) || value.Length > 30 || !Version.TryParse(value.Trim(), out version)) return "не указана";
+        return version.ToString();
+    }
+
+    static bool ValidEntry(string value)
+    {
+        if (String.IsNullOrEmpty(value) || !value.StartsWith("entry.", StringComparison.Ordinal) || value.Length <= 6 || value.Length > 21) return false;
+        for (int i = 6; i < value.Length; i++) if (value[i] < '0' || value[i] > '9') return false;
+        return true;
+    }
+
+    internal static bool ValidForm(string formUrl, string typeEntry, string categoryEntry, string descriptionEntry, string versionEntry)
+    {
+        Uri uri;
+        if (String.IsNullOrEmpty(formUrl) || !Uri.TryCreate(formUrl, UriKind.Absolute, out uri) ||
+            uri.Scheme != Uri.UriSchemeHttps || !String.Equals(uri.Host, "docs.google.com", StringComparison.OrdinalIgnoreCase) ||
+            !uri.IsDefaultPort || !String.IsNullOrEmpty(uri.UserInfo) || !String.IsNullOrEmpty(uri.Query) || !String.IsNullOrEmpty(uri.Fragment)) return false;
+        string[] parts = uri.AbsolutePath.Split('/');
+        if (parts.Length != 6 || parts[0] != "" || parts[1] != "forms" || parts[2] != "d" || parts[3] != "e" || parts[4].Length < 10 || parts[5] != "viewform") return false;
+        foreach (char c in parts[4])
+            if (!(c >= 'A' && c <= 'Z') && !(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') && c != '_' && c != '-') return false;
+        if (!ValidEntry(typeEntry) || !ValidEntry(categoryEntry) || !ValidEntry(descriptionEntry) ||
+            (versionEntry != "" && !ValidEntry(versionEntry))) return false;
+        var names = new HashSet<string>(StringComparer.Ordinal) { typeEntry, categoryEntry, descriptionEntry };
+        if (names.Count != 3 || (!String.IsNullOrEmpty(versionEntry) && !names.Add(versionEntry))) return false;
+        return true;
+    }
+
+    internal static bool Configured
+    {
+        get { return ValidForm(FormUrl, TypeEntry, CategoryEntry, DescriptionEntry, VersionEntry); }
+    }
+
+    internal static bool TryBuild(string formUrl, string typeEntry, string categoryEntry, string descriptionEntry, string versionEntry,
+        string type, string category, string description, string version, out string url, out string error, out bool pasteDescription)
+    {
+        url = null;
+        error = null;
+        pasteDescription = false;
+        if (!ValidForm(formUrl, typeEntry, categoryEntry, descriptionEntry, versionEntry))
+            error = "Форма обратной связи пока недоступна. Текст не был отправлен.";
+        else if (Array.IndexOf(Types, type) < 0 || Array.IndexOf(Categories, category) < 0)
+            error = "Выберите тип обращения и раздел.";
+        else if (String.IsNullOrWhiteSpace(description) || description.Trim().Length < 5)
+            error = "Напишите описание (не менее 5 символов).";
+        else if (description.Length > MaxDescriptionLength)
+            error = "Сократите описание до " + MaxDescriptionLength + " символов.";
+        if (error != null) return false;
+        try
+        {
+            var builder = new StringBuilder(formUrl);
+            builder.Append("?usp=pp_url");
+            AppendField(builder, typeEntry, type);
+            AppendField(builder, categoryEntry, category);
+            if (!String.IsNullOrEmpty(versionEntry)) AppendField(builder, versionEntry, CleanVersion(version));
+            int shortLength = builder.Length;
+            AppendField(builder, descriptionEntry, description.Trim());
+            if (builder.Length > MaxUrlLength)
+            {
+                pasteDescription = true;
+                builder.Length = shortLength;
+            }
+            if (builder.Length > MaxUrlLength)
+            {
+                error = "Не удалось подготовить безопасную ссылку. Текст не был отправлен.";
+                return false;
+            }
+            url = builder.ToString();
+            return true;
+        }
+        catch (UriFormatException)
+        {
+            error = "В тексте есть некорректные символы. Проверьте описание и попробуйте снова.";
+            return false;
+        }
+    }
+
+    static void AppendField(StringBuilder builder, string key, string value)
+    {
+        builder.Append('&').Append(key).Append('=').Append(Uri.EscapeDataString(value));
+    }
+
+    internal static bool TryBuildConfigured(string type, string category, string description, string version, out string url, out string error, out bool pasteDescription)
+    {
+        return TryBuild(FormUrl, TypeEntry, CategoryEntry, DescriptionEntry, VersionEntry, type, category, description, version, out url, out error, out pasteDescription);
+    }
+
+    internal static void OpenInBrowser(string url)
+    {
+        // Explicit click only. Do not retry, post through unofficial endpoints, or claim success.
+        using (var browser = Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true })) { }
+    }
+}
+
+sealed class FeedbackDialog : Form
+{
+    readonly SkinCombo type = new SkinCombo();
+    readonly SkinCombo category = new SkinCombo();
+    readonly TextBox details = new TextBox();
+    readonly Label count = new Label();
+    readonly Label hint = new Label();
+    readonly Label result = new Label();
+    readonly SkinButton send = new SkinButton();
+    readonly string version;
+    readonly Action<string> openBrowser, copyDescription;
+    bool opening, opened;
+
+    internal FeedbackDialog(string version, int section, Action<string> openBrowser, Action<string> copyDescription)
+    {
+        this.version = FeedbackLink.CleanVersion(version);
+        this.openBrowser = openBrowser;
+        this.copyDescription = copyDescription;
+        Text = "Обратная связь VibeConfig";
+        Name = "FeedbackDialog";
+        StartPosition = FormStartPosition.CenterParent;
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        ShowInTaskbar = false;
+        MaximizeBox = MinimizeBox = false;
+        ClientSize = new Size(600, 588);
+        Font = new Font(SystemFonts.MessageBoxFont.FontFamily, 10);
+        BackColor = Skin.Panel;
+        ForeColor = Skin.Text;
+
+        var title = MakeLabel("Расскажите, что можно улучшить", 20, 17, 560, 33, Skin.Text);
+        title.Font = new Font(Font.FontFamily, 15, FontStyle.Bold);
+        Controls.Add(title);
+        Controls.Add(MakeLabel("Сообщите о проблеме или предложите новую возможность.", 20, 56, 560, 30, Skin.Mute));
+        Controls.Add(MakeLabel("Тип обращения", 20, 93, 560, 24, Skin.Text));
+        type.Name = "feedbackType";
+        type.AccessibleName = "Тип обращения";
+        type.SetBounds(20, 119, 560, 32);
+        type.DropDownStyle = ComboBoxStyle.DropDownList;
+        type.BackColor = Skin.Field;
+        type.ForeColor = Skin.Text;
+        type.Items.AddRange(FeedbackLink.Types);
+        type.TabIndex = 0;
+        Controls.Add(type);
+        Controls.Add(MakeLabel("Раздел программы", 20, 160, 560, 24, Skin.Text));
+        category.Name = "feedbackCategory";
+        category.AccessibleName = "Раздел программы";
+        category.SetBounds(20, 186, 560, 32);
+        category.DropDownStyle = ComboBoxStyle.DropDownList;
+        category.BackColor = Skin.Field;
+        category.ForeColor = Skin.Text;
+        category.Items.AddRange(FeedbackLink.Categories);
+        category.SelectedIndex = section >= 0 && section < 7 ? section : FeedbackLink.Categories.Length - 1;
+        category.TabIndex = 1;
+        Controls.Add(category);
+        Controls.Add(MakeLabel("Описание", 20, 229, 365, 25, Skin.Text));
+        count.SetBounds(388, 229, 192, 25);
+        count.ForeColor = Skin.Mute;
+        count.TextAlign = ContentAlignment.MiddleRight;
+        Controls.Add(count);
+        hint.SetBounds(20, 255, 560, 23);
+        hint.ForeColor = Skin.Mute;
+        Controls.Add(hint);
+        details.Name = "feedbackDescription";
+        details.AccessibleName = "Описание обращения";
+        details.Multiline = true;
+        details.AcceptsReturn = true;
+        details.ScrollBars = ScrollBars.Vertical;
+        details.MaxLength = FeedbackLink.MaxDescriptionLength;
+        details.SetBounds(20, 281, 560, 119);
+        details.BackColor = Skin.Field;
+        details.ForeColor = Skin.Text;
+        details.BorderStyle = BorderStyle.FixedSingle;
+        details.TabIndex = 2;
+        Controls.Add(details);
+        string privacy = "При открытии формы выбранные поля переходят в Google Forms" +
+            (String.IsNullOrEmpty(FeedbackLink.VersionEntry) ? "." : " вместе с версией " + this.version + ".") +
+            " Короткий текст может остаться в истории браузера, длинный копируется в буфер обмена. Не указывайте личные данные, пароли и e-mail. Логи и сведения о ПК не собираются.";
+        Controls.Add(MakeLabel(privacy, 20, 410, 560, 83, Skin.Mute));
+        result.Name = "feedbackResult";
+        result.AccessibleName = "Состояние обращения";
+        result.SetBounds(20, 496, 560, 40);
+        result.ForeColor = Skin.Text;
+        Controls.Add(result);
+        send.Name = "feedbackSend";
+        send.Text = "Открыть форму Google";
+        send.AccessibleDescription = "Открывает заполненную форму в браузере для проверки и окончательной отправки";
+        send.Accent = true;
+        send.SetBounds(20, 544, 350, 34);
+        send.TabIndex = 3;
+        send.Click += (s, e) => OpenForm();
+        Controls.Add(send);
+        var close = new SkinButton();
+        close.Text = "Закрыть";
+        close.SetBounds(382, 544, 198, 34);
+        close.TabIndex = 4;
+        close.DialogResult = DialogResult.Cancel;
+        Controls.Add(close);
+        CancelButton = close;
+        type.SelectedIndexChanged += (s, e) => Changed();
+        category.SelectedIndexChanged += (s, e) => Changed();
+        details.TextChanged += (s, e) => Changed();
+        Shown += (s, e) => { Skin.WindowLook(this, Skin.Hud); type.Focus(); };
+        Changed();
+    }
+
+    Label MakeLabel(string text, int x, int y, int width, int height, Color color)
+    {
+        var label = new Label();
+        label.Text = text;
+        label.SetBounds(x, y, width, height);
+        label.ForeColor = color;
+        return label;
+    }
+
+    void Changed()
+    {
+        opened = false;
+        count.Text = details.TextLength + " / " + FeedbackLink.MaxDescriptionLength;
+        hint.Text = type.SelectedIndex == 1 ? "Что добавить или изменить и почему это будет полезно?" : "Что произошло? Что ожидалось? Как повторить проблему?";
+        string url, error;
+        bool paste;
+        bool valid = FeedbackLink.TryBuildConfigured(type.SelectedItem as string, category.SelectedItem as string, details.Text, version, out url, out error, out paste);
+        send.Text = valid && paste ? "Скопировать текст и открыть форму" : "Открыть форму Google";
+        send.Enabled = valid && !opening;
+        result.Text = !FeedbackLink.Configured ? "Форма обратной связи пока недоступна. Ничего не отправлено." :
+            valid && paste ? "Длинное описание будет скопировано. Вставьте его в форме перед отправкой." :
+            "Проверьте заполненную форму и нажмите «Отправить» в браузере.";
+    }
+
+    void OpenForm()
+    {
+        if (opening) return;
+        string url, error;
+        bool paste;
+        if (!FeedbackLink.TryBuildConfigured(type.SelectedItem as string, category.SelectedItem as string, details.Text, version, out url, out error, out paste))
+        {
+            result.Text = error;
+            return;
+        }
+        opening = true;
+        send.Enabled = false;
+        try
+        {
+            if (paste) copyDescription(details.Text.Trim());
+            openBrowser(url);
+            opened = true;
+            // Draft remains in the dialog; only Google Forms reports final submission.
+            result.Text = paste ? "Текст скопирован. Вставьте его в поле «Описание» и нажмите «Отправить» в браузере." :
+                "Ссылка передана браузеру. Проверьте форму и нажмите «Отправить». До этого обращение не отправлено.";
+        }
+        catch (Exception)
+        {
+            opened = false;
+            result.Text = "Не удалось подготовить или открыть форму. Проверьте браузер и буфер обмена. Введённый текст сохранён здесь.";
+        }
+        finally
+        {
+            opening = false;
+            send.Text = paste ? "Скопировать текст и открыть форму" : opened ? "Открыть форму снова" : "Открыть форму Google";
+            send.Enabled = true;
+        }
+    }
+}
+
 sealed class NamePrompt : Form
 {
     readonly TextBox box = new TextBox();
@@ -7139,6 +7446,7 @@ sealed class SkinButton : Button
     bool hover;
     bool press;
     public bool Accent;
+    public bool WarningIcon;
     readonly HudMotion motion;
 
     public SkinButton()
@@ -7173,7 +7481,8 @@ sealed class SkinButton : Button
             }
             Color ink = !Enabled ? Skin.Mute : active ? Skin.Accent : Skin.Text;
             Rectangle label = new Rectangle(10, 0, Math.Max(1, Width - 20), Height);
-            TextRenderer.DrawText(e.Graphics, Text, Font, label, ink, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            if (WarningIcon) DrawWarningIcon(e.Graphics, ink);
+            else TextRenderer.DrawText(e.Graphics, Text, Font, label, ink, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
             if (Enabled && Focused && ShowFocusCues && !hover)
                 ControlPaint.DrawFocusRectangle(e.Graphics, new Rectangle(7, 4, Math.Max(1, Width - 14), Math.Max(1, Height - 8)), Skin.Mute, parent == Color.Transparent ? Skin.Card : parent);
             if (Enabled) Skin.Reticle(e.Graphics, new Rectangle(1, 1, Width - 3, Height - 3), motion.Amount, false);
@@ -7194,7 +7503,27 @@ sealed class SkinButton : Button
             e.Graphics.DrawPath(pen, path);
         }
         Color text = !Enabled ? Skin.Mute : (Accent ? Color.White : Skin.Text);
-        TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, text, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        if (WarningIcon)
+        {
+            DrawWarningIcon(e.Graphics, text);
+            if (Enabled && Focused && ShowFocusCues)
+                ControlPaint.DrawFocusRectangle(e.Graphics, new Rectangle(4, 4, Math.Max(1, Width - 8), Math.Max(1, Height - 8)), text, fill);
+        }
+        else TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, text, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+    }
+
+    void DrawWarningIcon(Graphics g, Color color)
+    {
+        float x = Width / 2f, y = Height / 2f;
+        float size = Math.Min(Width, Height) * 0.30f;
+        using (var pen = new Pen(color, 1.8f))
+        {
+            pen.LineJoin = LineJoin.Round;
+            pen.StartCap = pen.EndCap = LineCap.Round;
+            g.DrawPolygon(pen, new PointF[] { new PointF(x, y - size), new PointF(x + size, y + size * 0.77f), new PointF(x - size, y + size * 0.77f) });
+            g.DrawLine(pen, x, y - size * 0.34f, x, y + size * 0.12f);
+        }
+        using (var brush = new SolidBrush(color)) g.FillEllipse(brush, x - 1.15f, y + size * 0.35f, 2.3f, 2.3f);
     }
 }
 
