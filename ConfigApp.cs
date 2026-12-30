@@ -411,6 +411,11 @@ sealed class MainForm : Form
         updateButton.FlatAppearance.BorderSize = 0;
         updateButton.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
         updateButton.Click += (s, e) => CheckUpdate();
+        FormClosing += (s, e) =>
+        {
+            if (updateBusy && MessageBox.Show(this, "Проверка или скачивание ещё не завершено. При закрытии может остаться незавершённый временный файл .part; это не подтверждённый архив. Закрыть программу?",
+                "Обновление VibeConfig", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) e.Cancel = true;
+        };
 
         status.Left = deletePreset.Right + 16;
         status.Top = deletePreset.Top;
@@ -4995,20 +5000,27 @@ sealed class MainForm : Form
 
     internal static string NewerRelease(string installed, string tag)
     {
-        string latest = (tag ?? "").Trim().TrimStart('v', 'V');
-        Version parsedCurrent, parsedLatest;
-        if (!Version.TryParse(installed, out parsedCurrent) || !Version.TryParse(latest, out parsedLatest)) return null;
-        return CompareVersion(latest, installed) > 0 ? latest : null;
+        return UpdaterTrust.NewerVersion(installed, tag);
     }
 
     void ShowUpdateAvailable(string latest)
     {
         updateAvailable = !String.IsNullOrEmpty(latest);
-        updateButton.Text = updateAvailable ? "Обновить до " + latest : "Обновить";
+        updateButton.Text = updateAvailable ? "Скачать " + latest : "Обновить";
         updateButton.Accent = true;
         updateButton.Visible = updateAvailable;
         LayoutChrome();
         updateButton.Invalidate();
+    }
+
+    void PostUpdateResult(Action action)
+    {
+        try
+        {
+            if (!IsDisposed && IsHandleCreated)
+                BeginInvoke((Action)delegate { if (!IsDisposed) action(); });
+        }
+        catch (InvalidOperationException) { /* Window closed during request; no installation was touched. */ }
     }
 
     void ProbeUpdate()
@@ -5020,108 +5032,123 @@ sealed class MainForm : Form
             string latest = null;
             try
             {
-                EnableTls();
-                string repo = ReadText("github.txt").Trim();
-                string current = ReadText("version.txt");
-                if (System.Text.RegularExpressions.Regex.IsMatch(repo, @"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"))
-                    latest = NewerRelease(current, LatestReleaseTag(repo));
+                var asset = UpdaterTrust.FetchLatest(ReadText("version.txt"), ReadText("github.txt"));
+                latest = asset == null ? null : asset.Version;
             }
-            catch { /* Offline, missing release, or invalid metadata: keep hidden. */ }
-            try
+            catch { /* Offline, incompatible, invalid or unsigned-digest metadata: keep hidden. */ }
+            PostUpdateResult(delegate
             {
-                if (!IsDisposed && IsHandleCreated)
-                    BeginInvoke((Action)delegate
-                    {
-                        updateProbeRunning = false;
-                        if (!updateBusy && !fileOperationBusy && !IsDisposed) ShowUpdateAvailable(latest);
-                    });
-            }
-            catch (InvalidOperationException) { /* Window closed during request. */ }
+                updateProbeRunning = false;
+                if (!updateBusy && !fileOperationBusy) ShowUpdateAvailable(latest);
+            });
         });
+    }
+
+    void StartUpdateWork()
+    {
+        updateBusy = true;
+        previewChanges.Enabled = updateButton.Enabled = install.Enabled = rollback.Enabled = repair.Enabled = false;
+    }
+
+    void EndUpdateWork()
+    {
+        updateBusy = false;
+        updateButton.Enabled = rollback.Enabled = repair.Enabled = true;
+        UpdateModuleControls();
     }
 
     void CheckUpdate()
     {
         if (updateBusy || fileOperationBusy) return;
-        updateBusy = true;
+        StartUpdateWork();
+        status.Text = "Проверяю адрес, версию и SHA-256 релиза GitHub...";
+        System.Threading.ThreadPool.QueueUserWorkItem(delegate(object unused)
+        {
+            UpdaterTrust.Asset asset = null;
+            Exception error = null;
+            try { asset = UpdaterTrust.FetchLatest(ReadText("version.txt"), ReadText("github.txt")); }
+            catch (Exception ex) { error = ex; }
+            PostUpdateResult(delegate
+            {
+                if (error != null)
+                {
+                    EndUpdateWork();
+                    status.Text = UpdateError(error);
+                    MessageBox.Show(this, status.Text + "\n\nТекущая установка не изменена. Повторите проверку позже.",
+                        "Проверка обновления", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                if (asset == null)
+                {
+                    EndUpdateWork(); ShowUpdateAvailable(null);
+                    status.Text = "Проверяемая более новая версия не найдена.";
+                    return;
+                }
+                PrepareVerifiedDownload(asset);
+            });
+        });
+    }
+
+    void PrepareVerifiedDownload(UpdaterTrust.Asset asset)
+    {
+        ShowUpdateAvailable(asset.Version);
+        string destination = null;
         try
         {
-            updateButton.Enabled = false;
-            EnableTls();
-            status.Text = "Проверяю обновления на GitHub...";
-            Application.DoEvents();
-            string repo = ReadText("github.txt");
-            if (string.IsNullOrEmpty(repo) || repo.IndexOf('/') < 0)
-                throw new Exception("В github.txt нет адреса репозитория.");
-            string current = ReadText("version.txt");
-            if (string.IsNullOrEmpty(current)) current = "1.0.0";
-            string tag = LatestReleaseTag(repo.Trim());
-            string latest = NewerRelease(current, tag);
-            if (latest == null)
+            if (MessageBox.Show(this,
+                "Доступна версия " + asset.Version + ". GitHub предоставил размер и SHA-256 архива.\n\n" +
+                "VibeConfig проверит скачанные данные и сохранит только новый ZIP. Программа не будет заменять файлы, запускать EXE или командные скрипты. " +
+                "Резервные копии, личные пресеты и текущие настройки сохранятся в этой установке.\n\n" +
+                "SHA-256 GitHub подтверждает целостность архива, но не является отдельной подписью разработчика. " +
+                "Для использования новой версии распакуйте её в отдельную папку самостоятельно.\n\nВыбрать место сохранения?",
+                "Проверенное скачивание", MessageBoxButtons.YesNo, MessageBoxIcon.Information) != DialogResult.Yes)
+            { status.Text = "Скачивание отменено. Текущая установка не изменена."; return; }
+            using (var dialog = new SaveFileDialog())
             {
-                ShowUpdateAvailable(null);
-                status.Text = "Установлена последняя версия " + current + ".";
-                return;
+                dialog.Title = "Сохранить новый ZIP VibeConfig (без перезаписи)";
+                dialog.Filter = "Архив ZIP (*.zip)|*.zip";
+                dialog.FileName = "VibeConfig-" + asset.Version + ".zip";
+                dialog.AddExtension = true; dialog.DefaultExt = "zip";
+                dialog.OverwritePrompt = false; dialog.CheckPathExists = true; dialog.RestoreDirectory = true;
+                string downloads = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+                if (Directory.Exists(downloads)) dialog.InitialDirectory = downloads;
+                if (dialog.ShowDialog(this) != DialogResult.OK)
+                { status.Text = "Скачивание отменено. Текущая установка не изменена."; return; }
+                destination = dialog.FileName;
             }
-            string url = "https://github.com/" + repo.Trim() + "/releases/download/" + tag + "/VibeConfig.zip";
-            if (MessageBox.Show(this, "Доступна версия " + latest + ". Скачать и установить?", "Обновление", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            status.Text = "Скачиваю архив и проверяю файлы " + asset.Version + "...";
+            string chosen = destination;
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate(object unused)
             {
-                status.Text = "Обновление " + latest + " пропущено.";
-                return;
-            }
-            status.Text = "Скачиваю " + latest + "...";
-            Application.DoEvents();
-            string temp = Path.Combine(Path.GetTempPath(), "vibeconfig-update");
-            if (Directory.Exists(temp)) Directory.Delete(temp, true);
-            Directory.CreateDirectory(temp);
-            string zip = Path.Combine(temp, "update.zip");
-            using (var client = new WebClient())
-            {
-                client.Headers.Add("User-Agent", "VibeConfig");
-                client.DownloadFile(url, zip);
-            }
-            if (!File.Exists(zip) || new FileInfo(zip).Length < 1000)
-                throw new Exception("GitHub не отдал файл обновления.");
-            string extracted = Path.Combine(temp, "files");
-            ZipFile.ExtractToDirectory(zip, extracted);
-            string source = extracted;
-            if (Directory.GetFiles(source).Length == 0)
-            {
-                string[] dirs = Directory.GetDirectories(source);
-                if (dirs.Length == 1) source = dirs[0];
-            }
-            string bat = Path.Combine(temp, "apply.cmd");
-            string destination = root.TrimEnd('\\');
-            File.WriteAllText(bat,
-                "@echo off\r\n" +
-                ":wait\r\n" +
-                "tasklist /FI \"PID eq " + Process.GetCurrentProcess().Id + "\" | find \"" + Process.GetCurrentProcess().Id + "\" >nul\r\n" +
-                "if not errorlevel 1 (\r\n" +
-                "  timeout /t 1 /nobreak >nul\r\n" +
-                "  goto wait\r\n" +
-                ")\r\n" +
-                "xcopy /E /Y /I \"" + source + "\\*\" \"" + destination + "\\\" >nul\r\n" +
-                "start \"\" \"" + Application.ExecutablePath + "\"\r\n",
-                Encoding.Default);
-            Process.Start(new ProcessStartInfo("cmd.exe", "/c \"" + bat + "\"") { CreateNoWindow = true, UseShellExecute = false });
-            Application.Exit();
+                Exception failure = null;
+                try { UpdaterTrust.SaveVerified(asset, chosen, stream => UpdaterTrust.Download(asset, stream)); }
+                catch (Exception ex) { failure = ex; }
+                PostUpdateResult(delegate
+                {
+                    EndUpdateWork();
+                    if (failure != null)
+                    {
+                        status.Text = UpdateError(failure);
+                        MessageBox.Show(this, status.Text + "\n\nАрхив не принят. Текущая установка и личные файлы не изменены. Можно повторить скачивание с новым именем.",
+                            "Проверка архива", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
+                    status.Text = "Проверенный ZIP " + asset.Version + " сохранён. Установка не менялась.";
+                    MessageBox.Show(this, "Архив сохранён:\n" + chosen + "\n\nSHA-256: " + asset.Digest +
+                        "\n\nРазмер, SHA-256 GitHub и структура ZIP проверены. Распакуйте архив в отдельную папку; при необходимости перенесите свои пресеты вручную. " +
+                        "Старая установка и её настройки не менялись, EXE не запускался.", "Проверенное скачивание", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                });
+            });
         }
         catch (Exception ex)
         {
-            ShowUpdateAvailable(null);
+            destination = null;
             status.Text = UpdateError(ex);
         }
         finally
         {
-            updateBusy = false;
-            updateButton.Enabled = true;
+            if (destination == null) EndUpdateWork();
         }
-    }
-
-    static void EnableTls()
-    {
-        // .NET 4.0 defaults to TLS 1.0. GitHub requires TLS 1.2 (3072).
-        ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | (SecurityProtocolType)768 | (SecurityProtocolType)192;
     }
 
     string ReadText(string name)
@@ -5130,60 +5157,24 @@ sealed class MainForm : Form
         return File.Exists(path) ? File.ReadAllText(path, Encoding.UTF8).Trim() : "";
     }
 
-    static string LatestReleaseTag(string repo)
-    {
-        HttpWebRequest req = (HttpWebRequest)WebRequest.Create("https://github.com/" + repo + "/releases/latest");
-        req.UserAgent = "VibeConfig";
-        req.AllowAutoRedirect = false;
-        req.Timeout = 20000;
-        HttpWebResponse resp = null;
-        try
-        {
-            resp = (HttpWebResponse)req.GetResponse();
-        }
-        catch (WebException ex)
-        {
-            resp = ex.Response as HttpWebResponse;
-            if (resp == null) throw;
-        }
-        using (resp)
-        {
-            string location = resp.Headers["Location"];
-            if (string.IsNullOrEmpty(location))
-                throw new Exception("GitHub не вернул адрес последнего релиза.");
-            int slash = location.LastIndexOf('/');
-            if (slash < 0 || slash == location.Length - 1)
-                throw new Exception("Не удалось прочитать версию последнего релиза.");
-            return location.Substring(slash + 1);
-        }
-    }
-
     static string UpdateError(Exception ex)
     {
         WebException web = ex as WebException;
-        if (web == null && ex.InnerException is WebException)
-            web = (WebException)ex.InnerException;
-        HttpWebResponse resp = web == null ? null : web.Response as HttpWebResponse;
-        if (resp != null && (int)resp.StatusCode == 403)
-            return "GitHub временно отклонил проверку обновления. Попробуйте ещё раз позже.";
-        if (resp != null && (int)resp.StatusCode == 404)
-            return "На GitHub не найден релиз VibeConfig.";
-        return ex.Message;
-    }
-
-    static int CompareVersion(string left, string right)
-    {
-        string[] a = left.Split('.');
-        string[] b = right.Split('.');
-        int count = Math.Max(a.Length, b.Length);
-        for (int i = 0; i < count; i++)
+        if (web != null)
         {
-            int x, y;
-            int.TryParse(i < a.Length ? a[i] : "0", out x);
-            int.TryParse(i < b.Length ? b[i] : "0", out y);
-            if (x != y) return x.CompareTo(y);
+            using (var response = web.Response as HttpWebResponse)
+            {
+                if (response != null && (int)response.StatusCode == 403)
+                    return "GitHub временно отклонил проверку или загрузку. Попробуйте позже.";
+                if (response != null && (int)response.StatusCode == 404)
+                    return "На GitHub не найден проверяемый релиз или архив VibeConfig.";
+            }
+            return "Не удалось получить данные GitHub. Проверьте соединение и повторите попытку.";
         }
-        return 0;
+        if (ex is InvalidDataException) return ex.Message;
+        if (ex is UnauthorizedAccessException || ex is IOException)
+            return "Не удалось прочитать или сохранить архив. Проверьте место, доступ к папке и свободное пространство.";
+        return "Проверка обновления не завершена. Текущая установка не изменена.";
     }
 
     void BrowseGame()
@@ -5271,6 +5262,904 @@ sealed class MainForm : Form
         string[] lines = File.ReadAllLines(path, Encoding.Default);
         for (int i = 0; i < lines.Length; i++) lines[i] = edit(lines[i]);
         File.WriteAllLines(path, lines, Encoding.Default);
+    }
+}
+
+// A GitHub release digest provides transport/integrity assurance, not an independent
+// publisher signature. This updater only saves a verified ZIP; it never replaces,
+// extracts over, launches, or runs scripts in the existing application directory.
+internal static class UpdaterTrust
+{
+    internal const string Repository = "maurme/VibeConfig";
+    internal const string ReleasePage = "https://github.com/maurme/VibeConfig/releases";
+    const string Api = "https://api.github.com/repos/maurme/VibeConfig/releases/latest";
+    const long MaxArchive = 96L * 1024 * 1024;
+    const long MaxExpanded = 128L * 1024 * 1024;
+    const long MaxFile = 32L * 1024 * 1024;
+    const long MaxNestedExpanded = 48L * 1024 * 1024;
+    const long MaxNestedTotal = 256L * 1024 * 1024;
+    const int MaxMetadata = 1024 * 1024;
+    // Only the originally published launcher stub is allowed. It is not executed here.
+    const string LauncherScriptDigest = "0a2925166a6736bbef09cd4f20bb42087ae778780509bbb0581f6473213bd3a8";
+    static readonly HashSet<string> OuterPaths = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "APBGame/Config/APBCompat.ini",
+        "APBGame/Config/APBEngine.ini",
+        "APBGame/Config/APBGame.ini",
+        "APBGame/Config/APBMachineOptions.ini",
+        "APBGame/Config/APBUI.ini",
+        "APBGame/Config/Default-FRA-Input.ini",
+        "APBGame/Config/DefaultEngine.ini",
+        "APBGame/Config/DefaultGame.ini",
+        "APBGame/Config/DefaultInput.ini",
+        "APBGame/Config/DefaultUI.ini",
+        "APBGame/Localization/GER/APBEditor.GER",
+        "APBGame/Localization/GER/APBGame.GER",
+        "APBGame/Localization/GER/APBSupportPages.GER",
+        "APBGame/Localization/GER/APBUserInterface.GER",
+        "APBGame/Localization/GER/AmmoCategories.GER",
+        "APBGame/Localization/GER/CC_PurchaseElement.GER",
+        "APBGame/Localization/GER/CSA_ItemAssociationCategories.GER",
+        "APBGame/Localization/GER/CapacityItemTypes.GER",
+        "APBGame/Localization/GER/ChatMessageCategories.GER",
+        "APBGame/Localization/GER/ChatTags.GER",
+        "APBGame/Localization/GER/ClanRanks.GER",
+        "APBGame/Localization/GER/ClothingItemTypes.GER",
+        "APBGame/Localization/GER/ConsoleCommands.GER",
+        "APBGame/Localization/GER/ContactLevels.GER",
+        "APBGame/Localization/GER/Contacts.GER",
+        "APBGame/Localization/GER/DailyActivityContacts.GER",
+        "APBGame/Localization/GER/DisplayPoint.GER",
+        "APBGame/Localization/GER/DistrictBlocks.GER",
+        "APBGame/Localization/GER/DistrictLanguage.GER",
+        "APBGame/Localization/GER/DistrictMoveTypes.GER",
+        "APBGame/Localization/GER/DistrictRuleSets.GER",
+        "APBGame/Localization/GER/Districts.GER",
+        "APBGame/Localization/GER/DynamicMenuEntries.GER",
+        "APBGame/Localization/GER/EmoteCommands.GER",
+        "APBGame/Localization/GER/Emotes.GER",
+        "APBGame/Localization/GER/EquipmentTypes.GER",
+        "APBGame/Localization/GER/Factions.GER",
+        "APBGame/Localization/GER/FeedbackMessages.GER",
+        "APBGame/Localization/GER/GFxUI.GER",
+        "APBGame/Localization/GER/GameFlowDialogs.GER",
+        "APBGame/Localization/GER/GameplayObjects.GER",
+        "APBGame/Localization/GER/HUD.GER",
+        "APBGame/Localization/GER/HUDCeremonyMsg.GER",
+        "APBGame/Localization/GER/HUDCombatMessages.GER",
+        "APBGame/Localization/GER/HUDConstantString.GER",
+        "APBGame/Localization/GER/HUDDistrictMapMarker.GER",
+        "APBGame/Localization/GER/HUDMarkerVisual.GER",
+        "APBGame/Localization/GER/HUDMarkerVisualText.GER",
+        "APBGame/Localization/GER/HUDMessageCategories.GER",
+        "APBGame/Localization/GER/HUDMessages.GER",
+        "APBGame/Localization/GER/HUDPopUpMenuItems.GER",
+        "APBGame/Localization/GER/HUDReticuleHintIcons.GER",
+        "APBGame/Localization/GER/HeatLevels.GER",
+        "APBGame/Localization/GER/HudGroupStates.GER",
+        "APBGame/Localization/GER/InventoryItemCategories.GER",
+        "APBGame/Localization/GER/InventoryItemInfraCategories.GER",
+        "APBGame/Localization/GER/InventoryItemTypes.GER",
+        "APBGame/Localization/GER/LoadingMovieTips.GER",
+        "APBGame/Localization/GER/LocationBeaconInstances.GER",
+        "APBGame/Localization/GER/MarketplaceDurations.GER",
+        "APBGame/Localization/GER/MarketplaceTimeLeft.GER",
+        "APBGame/Localization/GER/Medals.GER",
+        "APBGame/Localization/GER/MinigameSurvivalPickups.GER",
+        "APBGame/Localization/GER/MinigameSurvivalPurchaseQuestions.GER",
+        "APBGame/Localization/GER/Minigames.GER",
+        "APBGame/Localization/GER/MissionResultReasons.GER",
+        "APBGame/Localization/GER/MissionTemplateUIProfiles.GER",
+        "APBGame/Localization/GER/MissionTemplates.GER",
+        "APBGame/Localization/GER/ModifierDeployableEffects.GER",
+        "APBGame/Localization/GER/ModifierEffects.GER",
+        "APBGame/Localization/GER/ModifierItemEffects.GER",
+        "APBGame/Localization/GER/ModifierItemTypes.GER",
+        "APBGame/Localization/GER/MusicImportInfo.GER",
+        "APBGame/Localization/GER/OpenWorldOperations.GER",
+        "APBGame/Localization/GER/OptionCategories.GER",
+        "APBGame/Localization/GER/Organisations.GER",
+        "APBGame/Localization/GER/PatchNotes.GER",
+        "APBGame/Localization/GER/PlayerRoles.GER",
+        "APBGame/Localization/GER/PopupDialogs.GER",
+        "APBGame/Localization/GER/PrimitivePages.GER",
+        "APBGame/Localization/GER/Privacy.GER",
+        "APBGame/Localization/GER/ProvingGroundsChallengeMissionActivity.GER",
+        "APBGame/Localization/GER/ProvingGroundsChallengeMissionType.GER",
+        "APBGame/Localization/GER/ProvingGroundsChallengeStats.GER",
+        "APBGame/Localization/GER/RatingTextures.GER",
+        "APBGame/Localization/GER/RedeemableRewards.GER",
+        "APBGame/Localization/GER/RewardPackageItemTypes.GER",
+        "APBGame/Localization/GER/RewardPackages.GER",
+        "APBGame/Localization/GER/RoleMilestones.GER",
+        "APBGame/Localization/GER/ScaleformCriticalTimers.GER",
+        "APBGame/Localization/GER/ScoreCategories.GER",
+        "APBGame/Localization/GER/ScoreboardDescriptions.GER",
+        "APBGame/Localization/GER/SddMetadata.GER",
+        "APBGame/Localization/GER/SecurityViolations.GER",
+        "APBGame/Localization/GER/ShopUIFilters.GER",
+        "APBGame/Localization/GER/StreetName.GER",
+        "APBGame/Localization/GER/Subtitles_FEM.GER",
+        "APBGame/Localization/GER/Subtitles_MASC.GER",
+        "APBGame/Localization/GER/SymbolEditorMenuEntries.GER",
+        "APBGame/Localization/GER/TaskItemSizes.GER",
+        "APBGame/Localization/GER/TaskObjectives.GER",
+        "APBGame/Localization/GER/TaskOperationUIProfile.GER",
+        "APBGame/Localization/GER/TaskOperations.GER",
+        "APBGame/Localization/GER/TaskTargetTypes.GER",
+        "APBGame/Localization/GER/ThreatLevels.GER",
+        "APBGame/Localization/GER/Tooltips.GER",
+        "APBGame/Localization/GER/TrackedActivityUnits.GER",
+        "APBGame/Localization/GER/TutorialCategories.GER",
+        "APBGame/Localization/GER/TutorialEvents.GER",
+        "APBGame/Localization/GER/Tutorials.GER",
+        "APBGame/Localization/GER/UIChat.GER",
+        "APBGame/Localization/GER/UIInteractionPoints.GER",
+        "APBGame/Localization/GER/UnlockItemTypes.GER",
+        "APBGame/Localization/GER/UsableTokenTypes.GER",
+        "APBGame/Localization/GER/VehicleItemTypes.GER",
+        "APBGame/Localization/GER/VehicleMenuEntries.GER",
+        "APBGame/Localization/GER/VehicleSetupTypes.GER",
+        "APBGame/Localization/GER/VehicleUICategory.GER",
+        "APBGame/Localization/GER/VehicleUIComponentCategories.GER",
+        "APBGame/Localization/GER/VideoReplayUIEntries.GER",
+        "APBGame/Localization/GER/WardrobeMenuEntries.GER",
+        "APBGame/Localization/GER/WarningPromptGroups.GER",
+        "APBGame/Localization/GER/WeaponItemTypes.GER",
+        "APBGame/Localization/GER/WeightedRewards.GER",
+        "APBGame/Localization/INT/Options.int",
+        "CHANGELOG.md",
+        "Engine/Config/BaseEngine.ini",
+        "Graphics/flaws/APBCompat.ini",
+        "Graphics/lazer-high/APBCompat.ini",
+        "Graphics/lazer-low/APBCompat.ini",
+        "Graphics/lazer-mix/APBCompat.ini",
+        "Graphics/writch/APBCompat.ini",
+        "Images/bind-after.png",
+        "Images/bind-before.png",
+        "Images/fx-after.png",
+        "Images/fx-before.png",
+        "Images/gfx-after.png",
+        "Images/gfx-before.png",
+        "Images/loc-after.png",
+        "Images/loc-before.png",
+        "Images/login-after.png",
+        "Images/login-before.png",
+        "Images/perf-after.png",
+        "Images/perf-before.png",
+        "Images/ui-after.png",
+        "Images/ui-before.png",
+        "InstallConfig.cmd",
+        "LocPacks/addons/group-dim.GER",
+        "LocPacks/addons/icons-engine.GER",
+        "LocPacks/addons/icons-vanilla.GER",
+        "LocPacks/addons/stages-engine.GER",
+        "LocPacks/addons/stages-text.GER",
+        "LocPacks/addons/weapon-icons-engine.GER",
+        "LocPacks/addons/weapon-icons.GER",
+        "LocPacks/altshadow.zip",
+        "LocPacks/schemes/darkblue.zip",
+        "LocPacks/schemes/egirl.zip",
+        "LocPacks/schemes/enginefont.zip",
+        "LocPacks/schemes/greyscale.zip",
+        "LocPacks/schemes/lazer-dark.zip",
+        "LocPacks/schemes/lazer-green.zip",
+        "LocPacks/schemes/lazer-grey.zip",
+        "LocPacks/schemes/original.zip",
+        "LocPacks/schemes/turquoise.zip",
+        "LocPacks/schemes/vanilla.zip",
+        "LocPacks/schemes/writch.zip",
+        "Presets/HOSHINIMA.ini",
+        "README.txt",
+        "VibeConfig-logo.png",
+        "VibeConfig.exe",
+        "VibeConfig.ico",
+        "github.txt",
+        "version.txt",
+    };
+    static readonly HashSet<string> InnerPaths = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "APBEditor.GER",
+        "APBGame.GER",
+        "APBSupportPages.GER",
+        "APBUserInterface.GER",
+        "AmmoCategories.GER",
+        "CC_PurchaseElement.GER",
+        "CSA_ItemAssociationCategories.GER",
+        "CapacityItemTypes.GER",
+        "ChatMessageCategories.GER",
+        "ChatTags.GER",
+        "ClanRanks.GER",
+        "ClothingItemTypes.GER",
+        "ConsoleCommands.GER",
+        "ContactLevels.GER",
+        "Contacts.GER",
+        "DailyActivityContacts.GER",
+        "DisplayPoint.GER",
+        "DistrictBlocks.GER",
+        "DistrictLanguage.GER",
+        "DistrictMoveTypes.GER",
+        "DistrictRuleSets.GER",
+        "Districts.GER",
+        "DynamicMenuEntries.GER",
+        "EmoteCommands.GER",
+        "Emotes.GER",
+        "EquipmentTypes.GER",
+        "Factions.GER",
+        "FeedbackMessages.GER",
+        "GFxUI.GER",
+        "GameFlowDialogs.GER",
+        "GameplayObjects.GER",
+        "HUD.GER",
+        "HUDCeremonyMsg.GER",
+        "HUDCombatMessages.GER",
+        "HUDConstantString.GER",
+        "HUDDistrictMapMarker.GER",
+        "HUDMarkerVisual.GER",
+        "HUDMarkerVisualText.GER",
+        "HUDMessageCategories.GER",
+        "HUDMessages.GER",
+        "HUDPopUpMenuItems.GER",
+        "HUDReticuleHintIcons.GER",
+        "HeatLevels.GER",
+        "HudGroupStates.GER",
+        "InventoryItemCategories.GER",
+        "InventoryItemInfraCategories.GER",
+        "InventoryItemPrices.GER",
+        "InventoryItemTypes.GER",
+        "Launch.GER",
+        "LoadingMovieTips.GER",
+        "LocationBeaconInstances.GER",
+        "MarketplaceDurations.GER",
+        "MarketplaceTimeLeft.GER",
+        "Medals.GER",
+        "MinigameSurvivalPickups.GER",
+        "MinigameSurvivalPurchaseQuestions.GER",
+        "MinigameTeamNames.GER",
+        "Minigames.GER",
+        "MissionResultReasons.GER",
+        "MissionTemplateUIProfiles.GER",
+        "MissionTemplates.GER",
+        "ModifierDeployableEffects.GER",
+        "ModifierEffects.GER",
+        "ModifierItemEffects.GER",
+        "ModifierItemTypes.GER",
+        "MusicImportInfo.GER",
+        "OpenWorldOperations.GER",
+        "OptionCategories.GER",
+        "Options.GER",
+        "Organisations.GER",
+        "PatchNotes.GER",
+        "PlayerRoles.GER",
+        "PopupDialogs.GER",
+        "PrimitivePages.GER",
+        "Privacy.GER",
+        "ProvingGroundsChallengeMissionActivity.GER",
+        "ProvingGroundsChallengeMissionType.GER",
+        "ProvingGroundsChallengeStats.GER",
+        "RatingTextures.GER",
+        "RedeemableRewards.GER",
+        "RewardPackageItemTypes.GER",
+        "RewardPackages.GER",
+        "RoleMilestones.GER",
+        "ScaleformCriticalTimers.GER",
+        "ScoreCategories.GER",
+        "ScoreboardDescriptions.GER",
+        "SddMetadata.GER",
+        "SecurityViolations.GER",
+        "ShopUIFilters.GER",
+        "StreetName.GER",
+        "Subtitles_FEM.GER",
+        "Subtitles_MASC.GER",
+        "SymbolEditorMenuEntries.GER",
+        "TaskItemSizes.GER",
+        "TaskObjectives.GER",
+        "TaskOperationUIProfile.GER",
+        "TaskOperations.GER",
+        "TaskTargetTypes.GER",
+        "ThreatLevels.GER",
+        "Tooltips.GER",
+        "TrackedActivityUnits.GER",
+        "TutorialCategories.GER",
+        "TutorialEvents.GER",
+        "Tutorials.GER",
+        "UIChat.GER",
+        "UIInteractionPoints.GER",
+        "UnlockItemTypes.GER",
+        "UsableTokenTypes.GER",
+        "VehicleItemTypes.GER",
+        "VehicleMenuEntries.GER",
+        "VehicleSetupTypes.GER",
+        "VehicleUICategory.GER",
+        "VehicleUIComponentCategories.GER",
+        "VideoReplayUIEntries.GER",
+        "WardrobeMenuEntries.GER",
+        "WarningPromptGroups.GER",
+        "WeaponItemTypes.GER",
+        "WeightedRewards.GER",
+    };
+    static readonly string[] Required = { "VibeConfig.exe", "version.txt", "github.txt", "README.txt" };
+    static readonly uint[] CrcTable = BuildCrcTable();
+
+    internal sealed class Asset
+    {
+        internal readonly string Version, Tag, Url, Digest;
+        internal readonly long Size;
+        internal Asset(string version, string tag, string url, string digest, long size)
+        {
+            Version = version; Tag = tag; Url = url; Digest = digest; Size = size;
+        }
+    }
+
+    static InvalidDataException Bad(string message) { return new InvalidDataException(message); }
+
+    static bool ReadVersion(string text, out Version result)
+    {
+        result = null;
+        if (String.IsNullOrEmpty(text) || text.Length > 20) return false;
+        string[] fields = text.Split('.');
+        if (fields.Length != 3) return false;
+        int[] parts = new int[3];
+        for (int i = 0; i < fields.Length; i++)
+        {
+            string field = fields[i];
+            if (field.Length < 1 || field.Length > 6 || (field.Length > 1 && field[0] == '0')) return false;
+            foreach (char c in field)
+                if (c < '0' || c > '9') return false;
+            if (!Int32.TryParse(field, out parts[i])) return false;
+        }
+        result = new Version(parts[0], parts[1], parts[2]);
+        return true;
+    }
+
+    internal static string NewerVersion(string installed, string tag)
+    {
+        Version oldVersion, newVersion;
+        if (String.IsNullOrEmpty(tag) || tag[0] != 'v' || !ReadVersion(installed, out oldVersion) ||
+            !ReadVersion(tag.Substring(1), out newVersion)) return null;
+        return newVersion.CompareTo(oldVersion) > 0 && newVersion.Major == oldVersion.Major ? newVersion.ToString() : null;
+    }
+
+    static string ExpectedUrl(string tag) { return ReleasePage + "/download/" + tag + "/VibeConfig.zip"; }
+    static bool IsSha256(string value)
+    {
+        if (value == null || value.Length != 64) return false;
+        foreach (char c in value) if (!(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f') && !(c >= 'A' && c <= 'F')) return false;
+        return true;
+    }
+
+    static void CheckAsset(Asset asset)
+    {
+        Version version;
+        if (asset == null || !ReadVersion(asset.Version, out version) || asset.Tag != "v" + version.ToString() ||
+            asset.Url != ExpectedUrl(asset.Tag) || !IsSha256(asset.Digest) || asset.Size <= 0 || asset.Size > MaxArchive)
+            throw Bad("Метаданные архива не прошли проверку. Ничего не установлено.");
+    }
+
+    static object Value(Dictionary<string, object> obj, string key)
+    {
+        object result;
+        if (obj == null || !obj.TryGetValue(key, out result)) throw Bad("GitHub вернул неполные данные релиза.");
+        return result;
+    }
+    static string TextValue(Dictionary<string, object> obj, string key)
+    {
+        string value = Value(obj, key) as string;
+        if (value == null) throw Bad("GitHub вернул некорректные данные релиза.");
+        return value;
+    }
+
+    // This parser is deliberately bounded, accepts only the JSON structure used by
+    // GitHub, rejects duplicate keys, and does not use regex to find unscoped fields.
+    // A standalone class avoids adding runtime DLL dependencies to the existing builder.
+    sealed class Json
+    {
+        readonly string source;
+        int at;
+        internal Json(string source) { this.source = source; }
+        void Space() { while (at < source.Length && (source[at] == ' ' || source[at] == '\r' || source[at] == '\n' || source[at] == '\t')) at++; }
+        bool Take(char c) { Space(); if (at < source.Length && source[at] == c) { at++; return true; } return false; }
+        void Need(char c) { if (!Take(c)) throw Bad("Некорректный JSON метаданных GitHub."); }
+        void Literal(string value)
+        {
+            if (at > source.Length - value.Length || String.CompareOrdinal(source, at, value, 0, value.Length) != 0) throw Bad("Некорректное значение JSON GitHub.");
+            at += value.Length;
+        }
+        int HexDigit(char c)
+        {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+            if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+            throw Bad("Некорректная Unicode-последовательность JSON.");
+        }
+        string StringValue()
+        {
+            Need('"');
+            var builder = new StringBuilder();
+            while (at < source.Length)
+            {
+                char c = source[at++];
+                if (c == '"') return builder.ToString();
+                if (c < ' ') throw Bad("Управляющий символ в JSON.");
+                if (c == '\\')
+                {
+                    if (at >= source.Length) throw Bad("Незавершённое экранирование JSON.");
+                    c = source[at++];
+                    switch (c)
+                    {
+                        case '"': case '\\': case '/': break;
+                        case 'b': c = '\b'; break; case 'f': c = '\f'; break; case 'n': c = '\n'; break;
+                        case 'r': c = '\r'; break; case 't': c = '\t'; break;
+                        case 'u':
+                            if (at > source.Length - 4) throw Bad("Незавершённая Unicode-последовательность JSON.");
+                            int v = 0; for (int k = 0; k < 4; k++) v = v * 16 + HexDigit(source[at++]);
+                            c = (char)v; break;
+                        default: throw Bad("Некорректное экранирование JSON.");
+                    }
+                }
+                builder.Append(c);
+            }
+            throw Bad("Незавершённая строка JSON.");
+        }
+        bool Digit() { return at < source.Length && source[at] >= '0' && source[at] <= '9'; }
+        object NumberValue()
+        {
+            int start = at;
+            if (at < source.Length && source[at] == '-') at++;
+            if (!Digit()) throw Bad("Некорректное число JSON.");
+            if (source[at] == '0') at++;
+            else while (Digit()) at++;
+            bool whole = true;
+            if (at < source.Length && source[at] == '.')
+            {
+                whole = false; at++; if (!Digit()) throw Bad("Некорректное дробное число JSON.");
+                while (Digit()) at++;
+            }
+            if (at < source.Length && (source[at] == 'e' || source[at] == 'E'))
+            {
+                whole = false; at++;
+                if (at < source.Length && (source[at] == '+' || source[at] == '-')) at++;
+                if (!Digit()) throw Bad("Некорректная экспонента JSON.");
+                while (Digit()) at++;
+            }
+            long integer;
+            // Non-integral/oversize JSON numbers are allowed for unknown fields but never for asset size.
+            if (whole && Int64.TryParse(source.Substring(start, at - start), System.Globalization.NumberStyles.AllowLeadingSign,
+                System.Globalization.CultureInfo.InvariantCulture, out integer)) return integer;
+            return new object();
+        }
+        object Read(int depth)
+        {
+            if (depth > 24) throw Bad("Слишком глубокая структура метаданных GitHub.");
+            Space(); if (at >= source.Length) throw Bad("Неполный JSON метаданных.");
+            char c = source[at];
+            if (c == '{')
+            {
+                at++; var obj = new Dictionary<string, object>(StringComparer.Ordinal);
+                if (Take('}')) return obj;
+                do
+                {
+                    string key = StringValue(); Need(':');
+                    if (obj.ContainsKey(key)) throw Bad("Повторяющийся ключ в метаданных GitHub.");
+                    obj.Add(key, Read(depth + 1));
+                } while (Take(','));
+                Need('}'); return obj;
+            }
+            if (c == '[')
+            {
+                at++; var list = new List<object>();
+                if (Take(']')) return list;
+                do { list.Add(Read(depth + 1)); } while (Take(','));
+                Need(']'); return list;
+            }
+            if (c == '"') return StringValue();
+            if (c == 't') { Literal("true"); return true; }
+            if (c == 'f') { Literal("false"); return false; }
+            if (c == 'n') { Literal("null"); return null; }
+            if (c == '-' || Digit()) return NumberValue();
+            throw Bad("Неизвестный тип JSON метаданных.");
+        }
+        internal Dictionary<string, object> Parse()
+        {
+            Dictionary<string, object> result = Read(0) as Dictionary<string, object>;
+            Space();
+            if (result == null || at != source.Length) throw Bad("Метаданные GitHub не являются объектом JSON.");
+            return result;
+        }
+    }
+
+    internal static Asset ParseLatest(string json, string installed, string repo)
+    {
+        Version current, target;
+        if (repo != Repository) throw Bad("Разрешён только официальный репозиторий maurme/VibeConfig.");
+        if (!ReadVersion(installed, out current)) throw Bad("Текущая версия неизвестна; проверка обновления остановлена.");
+        if (String.IsNullOrEmpty(json) || json.Length > MaxMetadata) throw Bad("Некорректный размер метаданных GitHub.");
+        var release = new Json(json).Parse();
+        string tag = TextValue(release, "tag_name");
+        if (tag.Length < 2 || tag[0] != 'v' || !ReadVersion(tag.Substring(1), out target) ||
+            !Object.Equals(Value(release, "draft"), false) || !Object.Equals(Value(release, "prerelease"), false) ||
+            TextValue(release, "html_url") != ReleasePage + "/tag/" + tag)
+            throw Bad("Релиз не является проверяемой стабильной версией VibeConfig.");
+        if (target.CompareTo(current) <= 0) return null;
+        if (target.Major != current.Major) throw Bad("Новая основная версия требует отдельной ручной установки с официальной страницы GitHub.");
+        var assets = Value(release, "assets") as List<object>;
+        if (assets == null || assets.Count > 100) throw Bad("Некорректный список файлов релиза.");
+        Asset result = null;
+        foreach (object item in assets)
+        {
+            var entry = item as Dictionary<string, object>;
+            string name = TextValue(entry, "name");
+            if (!String.Equals(name, "VibeConfig.zip", StringComparison.OrdinalIgnoreCase)) continue;
+            if (result != null || name != "VibeConfig.zip") throw Bad("Релиз содержит неоднозначные имена архива.");
+            string url = TextValue(entry, "browser_download_url"), digest = TextValue(entry, "digest");
+            object size = Value(entry, "size");
+            if (TextValue(entry, "state") != "uploaded" || !digest.StartsWith("sha256:", StringComparison.Ordinal) || !(size is long))
+                throw Bad("GitHub не предоставил SHA-256 и размер загруженного архива.");
+            result = new Asset(target.ToString(), tag, url, digest.Substring(7).ToLowerInvariant(), (long)size);
+            CheckAsset(result);
+        }
+        if (result == null) throw Bad("Не найден точный файл VibeConfig.zip с проверяемым SHA-256.");
+        return result;
+    }
+
+    static HttpWebRequest Request(string url)
+    {
+        // TLS 1.2 with the platform's standard certificate validation; no bypass.
+        ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
+        var req = (HttpWebRequest)WebRequest.Create(url);
+        req.UserAgent = "VibeConfig";
+        req.AllowAutoRedirect = false;
+        req.Timeout = 20000; req.ReadWriteTimeout = 30000;
+        req.AutomaticDecompression = DecompressionMethods.None;
+        return req;
+    }
+    internal static Asset FetchLatest(string installed, string repo)
+    {
+        if (repo != Repository) throw Bad("Разрешён только официальный репозиторий maurme/VibeConfig.");
+        Version current;
+        if (!ReadVersion(installed, out current)) throw Bad("Текущая версия неизвестна; проверка обновления остановлена.");
+        var req = Request(Api);
+        req.Accept = "application/vnd.github+json";
+        req.Headers["X-GitHub-Api-Version"] = "2022-11-28";
+        using (var response = (HttpWebResponse)req.GetResponse())
+        using (var body = response.GetResponseStream())
+        using (var bytes = new MemoryStream())
+        {
+            if (response.StatusCode != HttpStatusCode.OK || response.ContentLength > MaxMetadata || body == null)
+                throw Bad("GitHub не вернул ожидаемые метаданные релиза.");
+            byte[] buffer = new byte[8192]; int read;
+            while ((read = body.Read(buffer, 0, buffer.Length)) != 0)
+            {
+                if (bytes.Length + read > MaxMetadata) throw Bad("Метаданные GitHub слишком велики.");
+                bytes.Write(buffer, 0, read);
+            }
+            return ParseLatest(new UTF8Encoding(false, true).GetString(bytes.ToArray()), installed, repo);
+        }
+    }
+    internal static bool AllowedRedirect(Uri target)
+    {
+        return target != null && target.IsAbsoluteUri && target.Scheme == Uri.UriSchemeHttps && target.IsDefaultPort &&
+            String.IsNullOrEmpty(target.UserInfo) && String.IsNullOrEmpty(target.Fragment) &&
+            (target.Host == "release-assets.githubusercontent.com" || target.Host == "objects.githubusercontent.com" ||
+             target.Host == "github-releases.githubusercontent.com");
+    }
+    internal static void CopyExact(Stream input, Stream output, long expected)
+    {
+        if (expected <= 0 || expected > MaxArchive) throw Bad("Недопустимый размер загрузки.");
+        byte[] buffer = new byte[65536]; long count = 0; int read;
+        var deadline = Stopwatch.StartNew();
+        while ((read = input.Read(buffer, 0, buffer.Length)) != 0)
+        {
+            if (deadline.Elapsed > TimeSpan.FromMinutes(5)) throw Bad("Скачивание превысило допустимое время. Повторите попытку.");
+            if (count + read > expected) throw Bad("Размер загрузки больше заявленного GitHub.");
+            output.Write(buffer, 0, read); count += read;
+        }
+        if (count != expected) throw Bad("Загрузка неполная; архив не сохранён.");
+    }
+    internal static void Download(Asset asset, Stream output)
+    {
+        CheckAsset(asset);
+        string url = asset.Url;
+        for (int i = 0; i < 5; i++)
+        {
+            var req = Request(url);
+            using (var response = (HttpWebResponse)req.GetResponse())
+            {
+                int code = (int)response.StatusCode;
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308)
+                {
+                    Uri next;
+                    if (!Uri.TryCreate(response.Headers["Location"], UriKind.Absolute, out next) || !AllowedRedirect(next))
+                        throw Bad("Небезопасный адрес перенаправления загрузки GitHub.");
+                    url = next.AbsoluteUri; continue;
+                }
+                if (response.StatusCode != HttpStatusCode.OK || (response.ContentLength >= 0 && response.ContentLength != asset.Size))
+                    throw Bad("GitHub вернул неожиданный ответ или размер архива.");
+                using (var body = response.GetResponseStream())
+                {
+                    if (body == null) throw Bad("GitHub не вернул содержимое архива.");
+                    CopyExact(body, output, asset.Size);
+                }
+                return;
+            }
+        }
+        throw Bad("Слишком много перенаправлений загрузки GitHub.");
+    }
+
+    static string Digest(Stream input)
+    {
+        input.Position = 0;
+        using (var sha = SHA256.Create())
+        {
+            byte[] bytes = sha.ComputeHash(input);
+            var text = new StringBuilder(64);
+            foreach (byte value in bytes) text.Append(value.ToString("x2"));
+            return text.ToString();
+        }
+    }
+    static uint[] BuildCrcTable()
+    {
+        var result = new uint[256];
+        for (uint i = 0; i < result.Length; i++)
+        {
+            uint n = i;
+            for (int j = 0; j < 8; j++) n = (n & 1) != 0 ? 0xedb88320u ^ (n >> 1) : n >> 1;
+            result[i] = n;
+        }
+        return result;
+    }
+    static ushort U16(byte[] b, int p) { return (ushort)(b[p] | b[p + 1] << 8); }
+    static uint U32(byte[] b, int p) { return (uint)b[p] | (uint)b[p + 1] << 8 | (uint)b[p + 2] << 16 | (uint)b[p + 3] << 24; }
+    static byte[] ReadBytes(Stream file, int count)
+    {
+        if (count < 0 || count > 65557 || file.Position + count > file.Length) throw Bad("Повреждён заголовок ZIP.");
+        byte[] bytes = new byte[count]; int offset = 0, read;
+        while (offset < count && (read = file.Read(bytes, offset, count - offset)) > 0) offset += read;
+        if (offset != count) throw Bad("ZIP неожиданно завершился.");
+        return bytes;
+    }
+    static string ReadName(byte[] bytes)
+    {
+        if (bytes.Length == 0 || bytes.Length > 256) throw Bad("Некорректная длина пути ZIP.");
+        foreach (byte value in bytes) if (value < 32 || value > 126) throw Bad("Недопустимые символы пути ZIP.");
+        return Encoding.ASCII.GetString(bytes);
+    }
+    static void CheckExtra(byte[] fields)
+    {
+        int offset = 0;
+        var seen = new HashSet<ushort>();
+        while (offset < fields.Length)
+        {
+            if (fields.Length - offset < 4) throw Bad("Некорректные дополнительные поля ZIP.");
+            ushort id = U16(fields, offset), size = U16(fields, offset + 2); offset += 4;
+            if (size > fields.Length - offset || !seen.Add(id) || (id != 0x5455 && id != 0x000a))
+                throw Bad("ZIP содержит неподдерживаемые дополнительные поля или альтернативные пути.");
+            if (id == 0x5455)
+            {
+                // Extended timestamp only, no path or alternate data interpretation.
+                if (size < 1 || size > 13 || (size - 1) % 4 != 0 || (fields[offset] & ~7) != 0)
+                    throw Bad("Некорректное поле времени ZIP.");
+            }
+            else if (size != 32 || U32(fields, offset) != 0 || U16(fields, offset + 4) != 1 || U16(fields, offset + 6) != 24)
+                throw Bad("Некорректное поле времени NTFS в ZIP.");
+            offset += size;
+        }
+    }
+    sealed class EntryInfo
+    {
+        internal string Name;
+        internal ushort Flags, Method, Needed;
+        internal uint Crc, Compressed, Size;
+        internal long Start, End;
+    }
+    sealed class Layout
+    {
+        internal readonly Dictionary<string, EntryInfo> Entries = new Dictionary<string, EntryInfo>(StringComparer.Ordinal);
+        internal long Expanded;
+    }
+    static Layout CheckLayout(Stream file, HashSet<string> allowed, bool nested)
+    {
+        if (!file.CanSeek || file.Length < 22 || file.Length > MaxArchive) throw Bad("Недопустимый размер ZIP.");
+        int tailLength = (int)Math.Min(file.Length, 65557L);
+        file.Position = file.Length - tailLength;
+        byte[] tail = ReadBytes(file, tailLength);
+        int end = -1;
+        for (int i = tail.Length - 22; i >= 0; i--)
+            if (U32(tail, i) == 0x06054b50u && i + 22 + U16(tail, i + 20) == tail.Length) { end = i; break; }
+        if (end < 0) throw Bad("ZIP не содержит корректного окончания архива.");
+        ushort count = U16(tail, end + 10);
+        long central = U32(tail, end + 16), size = U32(tail, end + 12), endOffset = file.Length - tailLength + end;
+        if (U16(tail, end + 4) != 0 || U16(tail, end + 6) != 0 || U16(tail, end + 8) != count || U16(tail, end + 20) != 0 || count == 0 || count > allowed.Count ||
+            central < 0 || size < 0 || central + size != endOffset)
+            throw Bad("ZIP имеет неподдерживаемую структуру, разделы или размер.");
+        file.Position = central;
+        var result = new Layout(); var unique = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var order = new List<EntryInfo>();
+        for (int n = 0; n < count; n++)
+        {
+            if (file.Position + 46 > endOffset) throw Bad("Повреждён центральный каталог ZIP.");
+            byte[] header = ReadBytes(file, 46);
+            if (U32(header, 0) != 0x02014b50u) throw Bad("Повреждён центральный заголовок ZIP.");
+            var item = new EntryInfo { Needed = U16(header, 6), Flags = U16(header, 8), Method = U16(header, 10), Crc = U32(header, 16),
+                Compressed = U32(header, 20), Size = U32(header, 24), Start = U32(header, 42) };
+            int name = U16(header, 28), extra = U16(header, 30), comment = U16(header, 32);
+            uint attr = U32(header, 38), unixType = (attr >> 16) & 0xf000u;
+            if (item.Needed < 10 || item.Needed > 20 || comment != 0 || (item.Flags & ~0x080eu) != 0 || (item.Method != 0 && item.Method != 8) ||
+                (item.Method == 0 && ((item.Flags & 6) != 0 || item.Compressed != item.Size)) ||
+                item.Compressed > MaxArchive || item.Size > MaxFile || U16(header, 34) != 0 ||
+                (unixType != 0 && unixType != 0x8000u) || ((attr >> 16) & 0x0e00u) != 0 || (attr & 0x458u) != 0 ||
+                file.Position + name + extra + comment > endOffset)
+                throw Bad("ZIP содержит неподдерживаемое сжатие, ссылку, устройство или слишком большой файл.");
+            item.Name = ReadName(ReadBytes(file, name));
+            if (!allowed.Contains(item.Name) || !unique.Add(item.Name))
+                throw Bad("ZIP содержит неизвестный, дублирующийся или запрещённый путь.");
+            CheckExtra(ReadBytes(file, extra));
+            file.Position += comment;
+            result.Expanded += item.Size;
+            if (result.Expanded > (nested ? MaxNestedExpanded : MaxExpanded)) throw Bad("Распакованный размер ZIP превышает предел.");
+            result.Entries.Add(item.Name, item); order.Add(item);
+        }
+        if (file.Position != endOffset) throw Bad("В центральном каталоге ZIP присутствуют лишние данные.");
+        // A central directory name alone is not enough: local headers must agree too.
+        foreach (EntryInfo item in order)
+        {
+            if (item.Start + 30 > central) throw Bad("Локальный заголовок ZIP вне области файлов.");
+            file.Position = item.Start;
+            byte[] local = ReadBytes(file, 30);
+            if (U32(local, 0) != 0x04034b50u || U16(local, 4) != item.Needed || U16(local, 6) != item.Flags || U16(local, 8) != item.Method)
+                throw Bad("Локальный и центральный заголовки ZIP не совпадают.");
+            bool descriptor = (item.Flags & 8) != 0;
+            uint crc = U32(local, 14), compressed = U32(local, 18), expanded = U32(local, 22);
+            if ((!descriptor && (crc != item.Crc || compressed != item.Compressed || expanded != item.Size)) ||
+                (descriptor && ((crc != 0 && crc != item.Crc) || (compressed != 0 && compressed != item.Compressed) || (expanded != 0 && expanded != item.Size))))
+                throw Bad("Размеры или контрольные суммы заголовков ZIP не совпадают.");
+            int names = U16(local, 26), extras = U16(local, 28);
+            if (file.Position + names + extras + item.Compressed > central || ReadName(ReadBytes(file, names)) != item.Name)
+                throw Bad("Локальный путь ZIP отличается от проверенного каталога.");
+            CheckExtra(ReadBytes(file, extras));
+            file.Position += item.Compressed;
+            if (descriptor)
+            {
+                if (file.Position + 12 > central) throw Bad("Отсутствует контрольная запись ZIP.");
+                byte[] desc = ReadBytes(file, 12);
+                uint first = U32(desc, 0), second = U32(desc, 4), third = U32(desc, 8);
+                // The optional descriptor signature is distinguished using the expected CRC and sizes.
+                if (first == 0x08074b50u && (first != item.Crc || second != item.Compressed || third != item.Size))
+                {
+                    if (file.Position + 4 > central || second != item.Crc || third != item.Compressed || U32(ReadBytes(file, 4), 0) != item.Size)
+                        throw Bad("Контрольная запись ZIP не совпадает с каталогом.");
+                }
+                else if (first != item.Crc || second != item.Compressed || third != item.Size)
+                    throw Bad("Контрольная запись ZIP не совпадает с каталогом.");
+            }
+            item.End = file.Position;
+        }
+        order.Sort((a, b) => a.Start.CompareTo(b.Start));
+        long previous = 0;
+        foreach (EntryInfo item in order)
+        {
+            if (item.Start != previous || item.End <= item.Start) throw Bad("ZIP содержит перекрывающиеся или скрытые данные.");
+            previous = item.End;
+        }
+        if (previous != central) throw Bad("ZIP содержит скрытые данные перед каталогом.");
+        return result;
+    }
+
+    static string SmallText(byte[] bytes)
+    {
+        if (bytes.Length > 128) throw Bad("Служебное поле ZIP слишком велико.");
+        string value = new UTF8Encoding(false, true).GetString(bytes);
+        if (value.Length > 0 && value[0] == '\ufeff') value = value.Substring(1);
+        return value.TrimEnd('\r', '\n');
+    }
+    static void CheckExecutable(byte[] head, long length)
+    {
+        // Structural check only; a PE header is not a signature nor malware analysis.
+        if (length < 1024 || head.Length < 64 || head[0] != 'M' || head[1] != 'Z') throw Bad("В архиве отсутствует корректный EXE Windows.");
+        uint pos = U32(head, 0x3c);
+        if (pos > head.Length - 24 || U32(head, (int)pos) != 0x00004550u || (U16(head, (int)pos + 22) & 2) == 0)
+            throw Bad("В архиве отсутствует корректный PE-заголовок EXE.");
+        int opt = (int)pos + 24, size = U16(head, (int)pos + 20);
+        if (opt + size > head.Length || size < 96) throw Bad("Повреждён PE-заголовок EXE.");
+        int dd = U16(head, opt) == 0x10b ? opt + 96 : U16(head, opt) == 0x20b ? opt + 112 : 0;
+        if (dd == 0 || dd + 15 * 8 > opt + size || U32(head, dd - 4) < 15 || U32(head, dd + 14 * 8) == 0 || U32(head, dd + 14 * 8 + 4) < 72)
+            throw Bad("Архив не содержит ожидаемого .NET EXE VibeConfig.");
+    }
+    static bool IsNested(string name) { return name.StartsWith("LocPacks/", StringComparison.Ordinal) && name.EndsWith(".zip", StringComparison.Ordinal); }
+    static void VerifyContents(Stream file, bool nested, Asset asset, ref long remainingNested)
+    {
+        Layout layout = CheckLayout(file, nested ? InnerPaths : OuterPaths, nested);
+        if (!nested)
+            foreach (string required in Required)
+                if (!layout.Entries.ContainsKey(required)) throw Bad("В архиве отсутствует обязательный файл VibeConfig.");
+        if (nested)
+        {
+            remainingNested -= layout.Expanded;
+            if (remainingNested < 0) throw Bad("Суммарный распакованный размер наборов локализации превышает предел.");
+        }
+        file.Position = 0;
+        using (var archive = new ZipArchive(file, ZipArchiveMode.Read, true))
+        {
+            if (archive.Entries.Count != layout.Entries.Count) throw Bad("ZIP-каталог не совпадает с проверенным списком.");
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (ZipArchiveEntry entry in archive.Entries)
+            {
+                EntryInfo item;
+                if (!layout.Entries.TryGetValue(entry.FullName, out item) || !seen.Add(entry.FullName) ||
+                    entry.Length != item.Size || entry.CompressedLength != item.Compressed)
+                    throw Bad("ZIP-каталог изменился при чтении.");
+                bool bundle = !nested && IsNested(item.Name);
+                bool exe = !nested && item.Name == "VibeConfig.exe";
+                bool small = !nested && (item.Name == "version.txt" || item.Name == "github.txt" || item.Name == "InstallConfig.cmd");
+                int capture = bundle ? (int)item.Size : exe ? (int)Math.Min(4096, item.Size) : small ? (int)Math.Min(4096, item.Size) : 0;
+                if (small && item.Size > 4096) throw Bad("Служебный файл ZIP слишком велик.");
+                using (var saved = new MemoryStream(capture))
+                {
+                    uint crc = 0xffffffffu; long total = 0;
+                    using (var input = entry.Open())
+                    {
+                        byte[] buffer = new byte[65536]; int read;
+                        while ((read = input.Read(buffer, 0, buffer.Length)) != 0)
+                        {
+                            total += read;
+                            if (total > item.Size) throw Bad("Распакованный файл ZIP превысил заявленный размер.");
+                            for (int i = 0; i < read; i++) crc = CrcTable[(int)((crc ^ buffer[i]) & 255)] ^ (crc >> 8);
+                            int toSave = (int)Math.Min(read, capture - saved.Length);
+                            if (toSave > 0) saved.Write(buffer, 0, toSave);
+                        }
+                    }
+                    if (total != item.Size || (crc ^ 0xffffffffu) != item.Crc) throw Bad("Контрольная сумма файла ZIP не совпадает.");
+                    if (exe) CheckExecutable(saved.ToArray(), item.Size);
+                    if (!nested && item.Name == "version.txt" && SmallText(saved.ToArray()) != asset.Version)
+                        throw Bad("Версия внутри архива отличается от версии релиза GitHub.");
+                    if (!nested && item.Name == "github.txt" && SmallText(saved.ToArray()) != Repository)
+                        throw Bad("Архив меняет официальный репозиторий VibeConfig.");
+                    if (!nested && item.Name == "InstallConfig.cmd" && Digest(saved) != LauncherScriptDigest)
+                        throw Bad("Архив содержит изменённый командный файл запуска.");
+                    if (bundle) VerifyContents(saved, true, asset, ref remainingNested);
+                }
+            }
+        }
+    }
+    internal static void VerifyArchive(Stream file, Asset asset)
+    {
+        CheckAsset(asset);
+        if (!file.CanSeek || file.Length != asset.Size || !String.Equals(Digest(file), asset.Digest, StringComparison.OrdinalIgnoreCase))
+            throw Bad("SHA-256 или размер архива не совпадает с метаданными GitHub. Ничего не установлено.");
+        long remaining = MaxNestedTotal;
+        VerifyContents(file, false, asset, ref remaining);
+    }
+
+    internal static void SaveVerified(Asset asset, string destination, Action<Stream> transfer)
+    {
+        CheckAsset(asset);
+        if (String.IsNullOrEmpty(destination) || transfer == null) throw Bad("Не выбрано место сохранения архива.");
+        string full = Path.GetFullPath(destination), directory = Path.GetDirectoryName(full), name = Path.GetFileName(full);
+        if (String.IsNullOrEmpty(directory) || !Directory.Exists(directory) || String.IsNullOrEmpty(name) ||
+            !String.Equals(Path.GetExtension(name), ".zip", StringComparison.OrdinalIgnoreCase) || name.IndexOf(':') >= 0 ||
+            File.Exists(full) || Directory.Exists(full)) throw Bad("Выберите новый ZIP-файл в существующей папке. Перезапись запрещена.");
+        for (DirectoryInfo d = new DirectoryInfo(directory); d != null; d = d.Parent)
+            if ((d.Attributes & FileAttributes.ReparsePoint) != 0) throw Bad("Выберите обычную папку, не ссылку или перенаправление.");
+        string temporary = Path.Combine(directory, ".vibeconfig-update-" + Guid.NewGuid().ToString("N") + ".part");
+        bool created = false;
+        try
+        {
+            using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+            {
+                created = true;
+                transfer(file);
+                file.Flush(true);
+                VerifyArchive(file, asset);
+            }
+            // Same-directory rename never replaces a previously existing file. Only a
+            // fully verified archive reaches the user-chosen final .zip path.
+            File.Move(temporary, full);
+            created = false;
+        }
+        finally
+        {
+            if (created) try { File.Delete(temporary); } catch { /* a partial file is never accepted as ZIP */ }
+        }
     }
 }
 

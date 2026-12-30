@@ -66,6 +66,10 @@ static class FeedbackUiProbe
             quality.GetType().GetProperty("SelectedIndex", Members).SetValue(quality, 2, null);
             boxes[1].Checked = true;
             Check(preview.Enabled && boxes[1].Enabled, "standard graphics can be selected and enables real preview");
+            mainType.GetMethod("StartUpdateWork", Members).Invoke(main, null);
+            Check(!preview.Enabled && !Field<Button>(main,"install").Enabled && !Field<Button>(main,"rollback").Enabled, "downloads disable conflicting file operations and preview");
+            mainType.GetMethod("EndUpdateWork", Members).Invoke(main, null);
+            Check(preview.Enabled && Field<Button>(main,"install").Enabled && Field<Button>(main,"rollback").Enabled, "ending download restores operation controls");
             Exception error = null; bool modal = false; int ticks = 0;
             using (var timer = new System.Windows.Forms.Timer())
             {
