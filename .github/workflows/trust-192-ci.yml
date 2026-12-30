@@ -1,0 +1,78 @@
+name: VibeConfig Trust & Recovery Windows checks
+
+on:
+  push:
+    branches: [trust-192-ci]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-build-and-feedback:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile production EXE and Windows tests
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $build = Join-Path $env:RUNNER_TEMP 'VibeConfig-ci'
+          New-Item -ItemType Directory -Path $build -Force | Out-Null
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          if (-not (Test-Path $csc)) { throw 'Windows .NET Framework compiler not available' }
+          $framework = Split-Path $csc
+          $compression = Join-Path $framework 'System.IO.Compression.dll'
+          $compressionFs = Join-Path $framework 'System.IO.Compression.FileSystem.dll'
+          if (-not (Test-Path $compression) -or -not (Test-Path $compressionFs)) { throw 'Framework ZIP libraries unavailable' }
+          $refs = @('/r:System.dll','/r:System.Core.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll','/r:System.Xml.dll',"/r:$compression","/r:$compressionFs")
+          function Invoke-Csc {
+            param([string[]] $CompilerArgs)
+            & $csc @CompilerArgs 2>&1 | Tee-Object -FilePath (Join-Path $build 'build.log') -Append
+            if ($LASTEXITCODE -ne 0) { throw "csc failed with exit $LASTEXITCODE" }
+          }
+          Invoke-Csc -CompilerArgs @('/nologo','/codepage:65001','/target:exe',"/out:$build\BuildIcon.exe",'/r:System.Drawing.dll','BuildIcon.cs')
+          & "$build\BuildIcon.exe" "$build\VibeConfig.ico" "$build\VibeConfig-logo.png"
+          if ($LASTEXITCODE -ne 0) { throw 'Icon generation failed' }
+          $common = @('/nologo','/codepage:65001','/langversion:5') + $refs
+          Invoke-Csc -CompilerArgs ($common + @('/target:winexe','/optimize+','/platform:anycpu',"/out:$build\VibeConfig.exe", "/win32icon:$build\VibeConfig.ico", "/resource:$build\VibeConfig.ico,VibeConfig.Icon", 'ConfigApp.cs'))
+          Invoke-Csc -CompilerArgs ($common + @('/target:exe','/define:VIBECONFIG_TESTS','/main:VersionGuardTests',"/out:$build\VersionGuardTests.exe", "/resource:$build\VibeConfig.ico,VibeConfig.Icon",'ConfigApp.cs','VersionGuardTests.cs'))
+          $ui = Join-Path $build 'ui'
+          New-Item -ItemType Directory $ui -Force | Out-Null
+          Copy-Item "$build\VibeConfig.exe","$build\VibeConfig.ico",'version.txt' -Destination $ui
+          Copy-Item 'version.txt' -Destination $build
+          Invoke-Csc -CompilerArgs ($common + @('/target:exe',"/out:$ui\FeedbackUiProbe.exe",'FeedbackUiProbe.cs'))
+          Get-FileHash "$build\VibeConfig.exe" -Algorithm SHA256 | Format-List | Out-File "$build\production-sha256.txt"
+      - name: Run existing and new regression tests
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $build = Join-Path $env:RUNNER_TEMP 'VibeConfig-ci'
+          & "$build\VersionGuardTests.exe" 2>&1 | Tee-Object -FilePath "$build\regression.log"
+          if ($LASTEXITCODE -ne 0) { throw "Regression tests exited with $LASTEXITCODE" }
+      - name: Test real feedback UI and attempt desktop screenshots
+        if: always()
+        timeout-minutes: 3
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $build = Join-Path $env:RUNNER_TEMP 'VibeConfig-ci'
+          if (-not (Test-Path "$build\ui\FeedbackUiProbe.exe")) { throw 'UI probe did not build' }
+          & "$build\ui\FeedbackUiProbe.exe" 2>&1 | Tee-Object -FilePath "$build\feedback-ui.log"
+          if ($LASTEXITCODE -ne 0) { throw "Feedback UI probe exited with $LASTEXITCODE" }
+      - name: Upload compiled Windows artifacts and verified captures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: VibeConfig-1.9.2-Windows-checks
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/VibeConfig-ci/VibeConfig.exe
+            ${{ runner.temp }}/VibeConfig-ci/VibeConfig.ico
+            ${{ runner.temp }}/VibeConfig-ci/VibeConfig-logo.png
+            ${{ runner.temp }}/VibeConfig-ci/production-sha256.txt
+            ${{ runner.temp }}/VibeConfig-ci/*.log
+            ${{ runner.temp }}/VibeConfig-ci/ui/*.png

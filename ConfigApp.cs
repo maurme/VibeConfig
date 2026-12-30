@@ -123,6 +123,24 @@ sealed class MainForm : Form
         "Writch, иконки"
     };
     readonly string[] keys = { "perf", "gfx", "login", "ui", "loc", "bind", "fx" };
+    const string PendingReview = "Только просмотр — установка временно недоступна до проверки совместимости и согласования.";
+    internal static bool ModuleInstallAllowed(int index, bool visualDraft, string pack = null)
+    {
+        return index == 0 || (index == 4 && visualDraft) || (index == 1 && String.Equals(pack, "original", StringComparison.OrdinalIgnoreCase));
+    }
+
+    internal static void SanitizePresetForSafety(Dictionary<string, string> data)
+    {
+        string draft;
+        bool visual = data.TryGetValue("locdraft", out draft) &&
+            (draft == "1" || String.Equals(draft, "true", StringComparison.OrdinalIgnoreCase) || String.Equals(draft, "yes", StringComparison.OrdinalIgnoreCase));
+        foreach (string key in new[] { "login", "ui", "bind", "fx" }) data[key] = "0";
+        string graphics;
+        if (!data.TryGetValue("gfxpack", out graphics) || !String.Equals(graphics, "original", StringComparison.OrdinalIgnoreCase))
+            data["gfx"] = "0";
+        if (!visual) data["loc"] = "0";
+        data["gc"] = "60";
+    }
     readonly string[] titles =
     {
         "Производительность",
@@ -135,7 +153,7 @@ sealed class MainForm : Form
     };
     readonly string[] hints =
     {
-        "Стриминг выключен. FPS, память и GC выбираются ниже",
+        "FPS и память; стриминг оставлен без изменений",
         "Набор графики и уровень качества внутри него",
         "Чёрный вход, нового персонажа создать нельзя",
         "Прозрачные панели и экран экипировки",
@@ -158,7 +176,7 @@ sealed class MainForm : Form
     readonly QualitySteps gfxQuality = new QualitySteps();
     readonly Label gfxQualityLabel = new HudLabel();
     readonly Label gfxFixedQuality = new HudLabel();
-    readonly string[] gfxPackIds = { "hoshinima", "flaws", "lazer-mix", "lazer-low", "lazer-high", "writch" };
+    readonly string[] gfxPackIds = { "hoshinima", "flaws", "lazer-mix", "lazer-low", "lazer-high", "writch", "original" };
     readonly string[] gfxPackNames =
     {
         "HOSHINIMA — low poly",
@@ -166,7 +184,8 @@ sealed class MainForm : Form
         "Lazer Mix",
         "Lazer Low",
         "Lazer High",
-        "Writch"
+        "Writch",
+        "Стандартная графика APB"
     };
     readonly string[] gfxQualityNames =
     {
@@ -309,8 +328,8 @@ sealed class MainForm : Form
         for (int i = 0; i < titles.Length; i++)
         {
             boxes[i] = new SkinCheck();
-            boxes[i].Text = titles[i];
-            boxes[i].Checked = true;
+            boxes[i].Text = titles[i] + (i == 0 || i == 1 || i == 4 ? "" : " (на проверке)");
+            boxes[i].Checked = false;
             boxes[i].Tag = i;
             boxes[i].CheckedChanged += (s, e) =>
             {
@@ -369,7 +388,7 @@ sealed class MainForm : Form
         rollback.Anchor = install.Anchor;
         rollback.Click += (s, e) => ChangeFiles(true);
 
-        repair.Text = "Восстановить оригинальные файлы (Repair)";
+        repair.Text = "Официальный лаунчер / Repair";
         repair.Height = install.Height;
         repair.Anchor = install.Anchor;
         repair.Click += (s, e) => OpenRepair();
@@ -956,22 +975,23 @@ sealed class MainForm : Form
     void ShowSectionDescription(int section)
     {
         if (pageDesc[section] == null) return;
-        pageDesc[section].Text = SectionDescription(section);
+        pageDesc[section].Text = (section >= 1 && section <= 5 && section != 3 && section != 1 ? PendingReview + "\r\n\r\n" : "") + SectionDescription(section);
         if (section == 3) locDesc.Text = SectionDescription(3);
     }
 
     void ShowDetail(string heading, string body)
     {
         if (pageDesc[openSection] == null) return;
-        pageDesc[openSection].Text = heading + "\r\n\r\n" + body;
+        pageDesc[openSection].Text = heading + "\r\n\r\n" +
+            (openSection >= 1 && openSection <= 5 && openSection != 3 && openSection != 1 ? PendingReview + "\r\n\r\n" : "") + body;
     }
 
     string SectionDescription(int section)
     {
         if (section == 0)
-            return "Этот раздел выключает стриминг текстур и освещения, чтобы мир не подгружался рывками.\r\n\r\nНиже выбираются объём памяти, сборщик мусора и лимит FPS. Наведите на пункт, чтобы увидеть, что он делает.";
+            return "Настройки FPS и памяти. Стриминг текстур и освещения не меняется. GC 0 временно недоступен: может нарушать работу редакторов.";
         if (section == 1)
-            return GraphicsDescription() + "\r\n\r\nНаведите на набор, чтобы увидеть подробности.";
+            return GraphicsDescription() + "\r\n\r\nАвторские наборы пока доступны для просмотра. Для установки выберите стандартную графику APB." ;
         if (section == 2)
             return "Чёрный экран входа заменяет обычную сцену логина и ускоряет вход. С него нельзя создать нового персонажа.\r\n\r\nПрозрачный интерфейс убирает фон панелей и экрана экипировки. Кнопки и списки остаются на месте.\r\n\r\nНаведите на пункт, чтобы увидеть, что он делает.";
         if (section == 3)
@@ -986,7 +1006,7 @@ sealed class MainForm : Form
     string ModuleDescription(int index)
     {
         if (index == 0)
-            return "Выключает стриминг текстур и освещения, чтобы мир не подгружался рывками.\r\n\r\nПамять задаёт размер кэша и пулов текстур. 16 ГБ оставляет меньший кэш. 32 ГБ держит больше текстур в памяти.\r\n\r\nGC 60 раз в минуту чистит память и оставляет редакторы внешности. GC 0 убирает эти фризы, но кастомизация в Social перестаёт открываться.\r\n\r\nFPS без лимита снимает потолок кадров. Свой FPS ограничивает игру выбранным числом от 30 до 999. Сглаживание кадров при этом выключается.";
+            return "Память задаёт размер кэша и пулов текстур. FPS настраивает лимит кадров. Стриминг не меняется, сборщик мусора остаётся включённым (GC 60).";
         if (index == 1)
             return GraphicsDescription();
         if (index == 2)
@@ -1002,6 +1022,7 @@ sealed class MainForm : Form
     {
         string pack = SelectedGraphicsPack();
         string text;
+        if (pack == "original") return "Стандартный уровень качества APB. Меняется только VideoQuality в [SystemSettings] файла APBMachineOptions.ini. Не копируются графические файлы авторов и не меняются эффекты или туман.";
         if (pack == "flaws") text = "Flaws оставляет стандартных персонажей и машины. Вид зависит от выбранного качества.";
         else if (pack == "lazer-mix") text = "Lazer Mix держит баланс между миром, персонажами и машинами.";
         else if (pack == "lazer-low") text = "Lazer Low ставит самые простые машины и упрощённый вид.";
@@ -1014,7 +1035,8 @@ sealed class MainForm : Form
 
     void ShowLocDescription(string key)
     {
-        if (locDraftMode) { locDesc.Text = "Выбран собственный набор. Применяются только выбранные косметические элементы. Перед установкой проверьте набор; режим экспериментальный. Откройте «Свой набор», чтобы изменить выбор или вернуться к готовой схеме."; return; }
+        if (locDraftMode) { locDesc.Text = "Свой набор: включите галочку модуля для точечной записи выбранных косметических элементов. Перед установкой проверьте набор; режим экспериментальный. Откройте «Свой набор», чтобы изменить выбор."; return; }
+        string prefix = PendingReview + " Наборы авторов доступны для сравнения. Для точечной установки откройте «Свой набор». ";
         if (key == "scheme") locDesc.Text = "Меняет цвета HUD, чата и названий. Схема HOSHINIMA оставляет текущие цвета пресета. Остальные схемы берут цвета Flaws, Lazer или Writch.";
         else if (key == "stages") locDesc.Text = "Пишет номер и тип стадии прямо в названии миссии, например [5:VIP]. Так видно этап, не открывая описание задания.";
         else if (key == "equip") locDesc.Text = "Текст оставляет в названии миссии слова вроде Spray Can. Иконки заменяют этот текст картинками нужного снаряжения.";
@@ -1023,6 +1045,7 @@ sealed class MainForm : Form
         else if (key == "dim") locDesc.Text = "Затемняет статусы группы сверху слева: READY, NOT READY и похожие надписи. Для этого также включается непрозрачность оверлея.";
         else if (key == "alt") locDesc.Text = "Ставит набор AltShadow: более компактный HUD, иконки, текст камеры смерти и упрощённые маркеры целей.";
         else locDesc.Text = SectionDescription(3);
+        locDesc.Text = prefix + locDesc.Text;
     }
 
     Panel NewPage(int section)
@@ -1074,7 +1097,7 @@ sealed class MainForm : Form
         boxes[0].Left = 18;
         boxes[0].Top = 54;
         boxes[0].Width = 420;
-        boxes[0].MouseEnter += (s, e) => ShowDetail("Производительность", "Выключает стриминг текстур и освещения, чтобы мир и свет не подгружались рывками во время игры.");
+        boxes[0].MouseEnter += (s, e) => ShowDetail("Производительность", ModuleDescription(0));
         perf.Controls.Add(boxes[0]);
 
         var ramLabel = new HudLabel();
@@ -1112,10 +1135,10 @@ sealed class MainForm : Form
         gc60.Width = 100;
         gc60.CheckedChanged += (s, e) => MarkCustomIfNeeded();
         gc60.MouseEnter += (s, e) => ShowDetail("GC 60", "Сборщик мусора срабатывает раз в 60 секунд. Редакторы внешности открываются, но раз в минуту возможен короткий фриз.");
-        gc0.Text = "GC 0";
+        gc0.Text = "GC 0 (недоступно)";
         gc0.Left = 130;
         gc0.Top = 178;
-        gc0.Width = 100;
+        gc0.Width = 220;
         gc0.CheckedChanged += (s, e) => MarkCustomIfNeeded();
         gc0.MouseEnter += (s, e) => ShowDetail("GC 0", "Сборщик мусора выключен. Пропадают фризы раз в минуту, но кастомизация персонажа в Social перестаёт открываться.");
         perf.Controls.Add(gcLabel);
@@ -1220,7 +1243,7 @@ sealed class MainForm : Form
         boxes[1].Left = 18;
         boxes[1].Top = 54;
         boxes[1].Width = 420;
-        boxes[1].MouseEnter += (s, e) => ShowDetail("Графика", "Ставит выбранный набор графики и качество. Набор меняет модели и упрощение мира, качество меняет детализацию внутри этого набора.");
+        boxes[1].MouseEnter += (s, e) => ShowDetail("Графика", GraphicsDescription());
         gfx.Controls.Add(boxes[1]);
         var packLabel = new HudLabel();
         packLabel.Text = "Набор";
@@ -1239,7 +1262,7 @@ sealed class MainForm : Form
         gfxPack.SelectedIndexChanged += (s, e) =>
         {
             UpdateGraphicsHint();
-            UpdateGraphicsEnabled();
+            UpdateModuleControls();
             MarkCustomIfNeeded();
         };
         gfxPack.MouseEnter += (s, e) => ShowDetail("Набор графики", GraphicsDescription());
@@ -1460,11 +1483,6 @@ sealed class MainForm : Form
 
     void ShowLocalizationPreview()
     {
-        if (!boxes[4].Checked)
-        {
-            MessageBox.Show(this, "Модуль локализации отключён: при установке он не будет копировать файлы локализации.", "Локализация — предпросмотр", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return;
-        }
         if (locDraftMode)
         {
             OpenLocalizationEditor();
@@ -1476,7 +1494,7 @@ sealed class MainForm : Form
             var details = new StringBuilder();
             string source = Path.Combine(root, @"APBGame\Localization\GER");
             foreach (string file in Directory.GetFiles(source)) names.Add(Path.GetFileName(file));
-            details.AppendLine("Базовый набор: " + names.Count + " файлов (копируется целиком в текущей версии).");
+            details.AppendLine("Базовый набор: " + names.Count + " файлов (только просмотр; пакет не копируется).");
             string scheme = SelectedLocScheme();
             if (scheme != "hoshinima") AddLocalizationPreviewPack(names, details, Path.Combine(root, "LocPacks", "schemes", scheme + ".zip"));
             if (locEngineFont.Checked) AddLocalizationPreviewPack(names, details, Path.Combine(root, "LocPacks", "schemes", "enginefont.zip"));
@@ -1486,7 +1504,7 @@ sealed class MainForm : Form
             if (scheme != "hoshinima" || !locStages.Checked || locEquipIcons.Checked || locEngineFont.Checked || locAltShadow.Checked)
             { names.Add("MissionTemplates.GER"); details.AppendLine("Названия миссий: MissionTemplates.GER"); }
             details.AppendLine();
-            details.AppendLine("Кандидаты на запись: " + names.Count + " файлов локализации (без учёта совпадающего содержимого).");
+            details.AppendLine("Файлов для анализа (пакет не устанавливается): " + names.Count + " файлов локализации (без учёта совпадающего содержимого).");
             var protectedNames = new List<string>();
             foreach (string name in new[] { "APBSupportPages.GER", "COC.GER", "EULA.GER", "Privacy.GER", "SecurityViolations.GER", "TOS.GER", "PatchNotes.GER" })
                 if (names.Contains(name)) protectedNames.Add(name);
@@ -1993,9 +2011,21 @@ sealed class MainForm : Form
              VisualTargetFile(Path.GetFileNameWithoutExtension(name) + ".GER", true));
     }
 
+    internal static bool ProtectedLocalizationFile(string name)
+    {
+        foreach (string item in new[] { "APBSupportPages.GER", "COC.GER", "EULA.GER", "Privacy.GER",
+            "SecurityViolations.GER", "TOS.GER", "PatchNotes.GER", "WarningPromptGroups.GER" })
+            if (String.Equals(name, item, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
     internal static bool VisualInstallFileAllowed(string name)
     {
-        return name == "HUDPopUpMenuItems.GER" || name == "MarketplaceTimeLeft.GER" || VisualTargetFile(name, false);
+        return !String.IsNullOrEmpty(name) && Path.GetFileName(name) == name &&
+            name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 && name.IndexOf('/') < 0 && name.IndexOf('\\') < 0 &&
+            name.EndsWith(".GER", StringComparison.OrdinalIgnoreCase) && !ProtectedLocalizationFile(name) &&
+            (String.Equals(name, "HUDPopUpMenuItems.GER", StringComparison.OrdinalIgnoreCase) ||
+             String.Equals(name, "MarketplaceTimeLeft.GER", StringComparison.OrdinalIgnoreCase) || VisualTargetFile(name, false));
     }
 
     static string VisualTargetKey(string section, string key) { return section + "|" + key; }
@@ -2241,6 +2271,10 @@ sealed class MainForm : Form
 
     internal static bool IsVisualLocalizationKey(string fileName, string key)
     {
+        if (!VisualInstallFileAllowed(fileName) || String.IsNullOrEmpty(key)) return false;
+        string normalized = key.ToLowerInvariant();
+        foreach (string protectedKey in new[] { "eula", "codeofconduct", "privacy", "termsofservice", "securityviolation", "anticheat", "agreement" })
+            if (normalized.Contains(protectedKey)) return false;
         // The original icon-only transaction tests use unqualified keys.
         foreach (var item in VisualLocItems())
             if (string.Equals(item.FileName, fileName, StringComparison.OrdinalIgnoreCase))
@@ -2437,6 +2471,7 @@ sealed class MainForm : Form
                 throw new IOException("Один из выбранных вариантов изменился. Откройте редактор и выберите его заново.");
             known.Add(item.Id);
             if (item.PreviewOnly && !includeReview) continue;
+            if (!includeReview && !VisualInstallFileAllowed(item.FileName)) continue;
             Dictionary<string, string> keys;
             if (!plans.TryGetValue(item.FileName, out keys))
             {
@@ -2447,7 +2482,9 @@ sealed class MainForm : Form
             foreach (string key in item.ExactOnly ? icon.Keys : item.Keys)
             {
                 if (Array.IndexOf(item.Keys, key) < 0) throw new IOException("Иконка не соответствует проверенному элементу.");
-                keys.Add(VisualTargetKey(section, key), icon.Tag);
+                string targetKey = VisualTargetKey(section, key);
+                if (!includeReview && !IsVisualLocalizationKey(item.FileName, targetKey)) continue;
+                keys.Add(targetKey, icon.Tag);
             }
         }
         foreach (string id in choices.Keys) if (!known.Contains(id)) throw new IOException("Выбран неизвестный элемент локализации.");
@@ -2458,6 +2495,7 @@ sealed class MainForm : Form
             if (!styles.TryGetValue(item.Id, out encoded)) continue;
             known.Add(item.Id);
             if (item.PreviewOnly && !includeReview) continue;
+            if (!includeReview && !VisualInstallFileAllowed(item.FileName)) continue;
             string unused, color, label;
             LocalIconPatch.DecodeStyle(encoded, out unused, out color, out label);
             if ((!item.Color && color.Length != 0) || (!item.Text && label.Length != 0) ||
@@ -2471,12 +2509,15 @@ sealed class MainForm : Form
             foreach (string key in item.Keys)
             {
                 string qualified = VisualTargetKey(item.Section, key);
+                if (!includeReview && !IsVisualLocalizationKey(item.FileName, qualified)) continue;
                 string icon;
                 keys.TryGetValue(qualified, out icon);
                 keys[qualified] = LocalIconPatch.EncodeStyle(icon ?? "", color, label);
             }
         }
         foreach (string id in styles.Keys) if (!known.Contains(id)) throw new IOException("Выбран неизвестный элемент оформления.");
+        foreach (var plan in new List<string>(plans.Keys))
+            if (plans[plan].Count == 0) plans.Remove(plan);
         if (plans.Count == 0) throw new IOException("Выберите хотя бы один доступный для применения элемент.");
         return plans;
     }
@@ -3984,10 +4025,10 @@ sealed class MainForm : Form
     Dictionary<string, string> BuiltinSettings()
     {
         var data = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (string key in keys) data[key] = "1";
+        foreach (string key in keys) data[key] = "0";
         data["ram"] = "16";
         data["gc"] = "60";
-        data["fps"] = "0";
+        data["fps"] = "144";
         data["gfxpack"] = "hoshinima";
         data["gfxquality"] = "3";
         data["locscheme"] = "hoshinima";
@@ -4027,11 +4068,13 @@ sealed class MainForm : Form
         data["locmarketstyle"] = locMarketStyle;
         data["lociconchoices"] = locIconChoices;
         data["locstylechoices"] = locStyleChoices;
+        SanitizePresetForSafety(data);
         return data;
     }
 
     void WritePresetFile(string path, Dictionary<string, string> data)
     {
+        SanitizePresetForSafety(data);
         var lines = new List<string>();
         foreach (string key in keys)
             lines.Add(key + "=" + (data.ContainsKey(key) ? data[key] : "0"));
@@ -4067,6 +4110,7 @@ sealed class MainForm : Form
             if (eq <= 0) continue;
             data[line.Substring(0, eq).Trim()] = line.Substring(eq + 1).Trim();
         }
+        SanitizePresetForSafety(data);
         return data;
     }
 
@@ -4080,9 +4124,15 @@ sealed class MainForm : Form
 
     void ApplySettings(Dictionary<string, string> data)
     {
+        SanitizePresetForSafety(data);
         applyingPreset = true;
         try
         {
+            // Apply draft mode before checkbox events update permitted modules.
+            locDraftMode = IsOn(data, "locdraft");
+            string pack;
+            data.TryGetValue("gfxpack", out pack);
+            SelectGraphicsPack(pack);
             for (int i = 0; i < keys.Length; i++)
                 boxes[i].Checked = IsOn(data, keys[i]);
             string ram;
@@ -4094,9 +4144,6 @@ sealed class MainForm : Form
             gc0.Checked = useGc0;
             gc60.Checked = !useGc0;
             ApplyFpsSetting(data);
-            string pack;
-            data.TryGetValue("gfxpack", out pack);
-            SelectGraphicsPack(pack);
             string quality;
             int level = 3;
             if (data.TryGetValue("gfxquality", out quality)) int.TryParse(quality, out level);
@@ -4225,7 +4272,7 @@ sealed class MainForm : Form
         presetDirty = false;
         savePreset.Text = "Сохранить";
         UpdateDeleteEnabled();
-        status.Text = "Загружен пресет " + name + ".";
+        status.Text = "Пресет " + name + ". Непроверенные модули отключены.";
     }
 
     void MarkCustomIfNeeded()
@@ -4341,14 +4388,18 @@ sealed class MainForm : Form
 
     void PreparePreset(string game)
     {
-        if (boxes[0].Checked) ApplyPerformance(game, ram32.Checked, gc0.Checked, SelectedFps());
-        if (boxes[1].Checked) ApplyGraphics(game);
-        if (boxes[0].Checked) ApplyMemory(game, ram32.Checked);
-        if (boxes[2].Checked) ApplyLogin(game, true);
-        if (boxes[3].Checked) ApplyUi(game);
-        if (boxes[4].Checked) ApplyLocalization(game);
-        if (boxes[5].Checked) ApplyBinds(game);
-        if (boxes[6].Checked) ApplyFx(game);
+        for (int i = 0; i < boxes.Length; i++)
+            if (boxes[i].Checked && !ModuleInstallAllowed(i, locDraftMode, SelectedGraphicsPack()))
+                throw new IOException(PendingReview);
+        if (boxes[4].Checked)
+            throw new IOException("Свой набор применяется только точечным планом, а не копированием пакета.");
+        if (boxes[0].Checked)
+        {
+            ApplyPerformance(game, ram32.Checked, false, SelectedFps());
+            ApplyMemory(game, ram32.Checked);
+        }
+        if (boxes[1].Checked)
+            ApplyGraphicsPack(game, null, SelectedGraphicsPack(), SelectedGraphicsQuality());
     }
 
     bool ConfirmFiles(string message)
@@ -4391,7 +4442,7 @@ sealed class MainForm : Form
             {
                 if (launcher == null) throw new IOException("Не удалось запустить " + start.FileName);
             }
-            status.Text = "Для проверки файлов нажмите Repair в лаунчере.";
+            status.Text = "Официальный лаунчер открыт. Для проверки файлов нажмите Repair.";
             MessageBox.Show(this, "В официальном лаунчере APB нажмите Repair и дождитесь окончания проверки. " +
                 "Результат восстановления покажет лаунчер.", "VibeConfig — Repair",
                 MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -4418,6 +4469,12 @@ sealed class MainForm : Form
     void ChangeFiles(bool restore)
     {
         if (fileOperationBusy || updateBusy) return;
+        if (!restore)
+        {
+            for (int i = 0; i < boxes.Length; i++)
+                if (boxes[i].Checked && !ModuleInstallAllowed(i, locDraftMode, SelectedGraphicsPack()))
+                { FileError(new IOException(PendingReview)); return; }
+        }
         bool visualOnly = !restore && boxes[4].Checked && locDraftMode;
         Dictionary<string, Dictionary<string, string>> visualPlans = null;
         if (visualOnly)
@@ -4463,7 +4520,7 @@ sealed class MainForm : Form
                 {
                     completed = true;
                     status.Text = "Откат файлов завершён.";
-                    MessageBox.Show(this, result + "\nЗадача и ярлык APB не восстанавливаются.",
+                    MessageBox.Show(this, result + "\nЯрлыки и системные задачи не менялись.",
                         "VibeConfig", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return;
                 }
@@ -4478,14 +4535,12 @@ sealed class MainForm : Form
                 try
                 {
                     completed = true;
-                    ReportFileProgress(operationButton, "Настройка запуска...");
                     File.WriteAllText(Path.Combine(root, "gamepath.txt"), backup.Game, Encoding.UTF8);
-                    UpdateShortcut(backup.Game, boxes[4].Checked);
-                    status.Text = "Готово. Запускайте игру ярлыком APB Reloaded на рабочем столе.";
+                    status.Text = "Готово. Запускайте APB через Steam или официальный лаунчер. Ярлыки и задачи не изменены.";
                 }
                 catch (Exception ex)
                 {
-                    FileError(new IOException("Файлы успешно применены. Ошибка сохранения пути или обновления ярлыка:\n" + ex.Message));
+                    FileError(new IOException("Файлы успешно применены. Ошибка сохранения пути:\n" + ex.Message));
                     status.Text = "Файлы применены.";
                 }
             }
@@ -4507,13 +4562,11 @@ sealed class MainForm : Form
 
     void ApplyPerformance(string game, bool ram32, bool gcOff, int fps)
     {
-        string gcValue = gcOff ? "TimeBetweenPurgingPendingKillObjects=0" : "TimeBetweenPurgingPendingKillObjects=60";
+        const string gcValue = "TimeBetweenPurgingPendingKillObjects=60";
         string fpsValueLine = "MaxClientFrameRate=" + fps;
         Patch(Path.Combine(game, @"Engine\Config\BaseEngine.ini"), line =>
         {
             line = Replace(line, "MaxClientFrameRate=", fpsValueLine);
-            line = Replace(line, "bUseTextureStreaming=", "bUseTextureStreaming=False");
-            line = Replace(line, "bUseLightingTextureStreaming=", "bUseLightingTextureStreaming=False");
             line = Replace(line, "TimeBetweenPurgingPendingKillObjects=", gcValue);
             line = Replace(line, "MaxOverallCacheSize=", ram32 ? "MaxOverallCacheSize=4096" : "MaxOverallCacheSize=30");
             line = Replace(line, "MaxStaleCacheSize=", ram32 ? "MaxStaleCacheSize=1024" : "MaxStaleCacheSize=10");
@@ -4645,35 +4698,58 @@ sealed class MainForm : Form
         }
     }
 
-    void ApplyGraphics(string game)
-    {
-        string pack = SelectedGraphicsPack();
-        int quality = SelectedGraphicsQuality();
-        string source = pack == "hoshinima"
-            ? Path.Combine(root, @"APBGame\Config\APBCompat.ini")
-            : Path.Combine(root, "Graphics", pack, "APBCompat.ini");
-        if (!File.Exists(source))
-            throw new Exception("Не найден файл графики: " + pack);
-        ApplyGraphicsPack(game, source, pack, quality);
-    }
-
     internal static void ApplyGraphicsPack(string game, string source, string pack, int quality)
     {
-        quality = NormalizeGraphicsQuality(pack, quality);
-        File.Copy(source, Path.Combine(game, @"APBGame\Config\APBCompat.ini"), true);
-        bool potato = pack == "hoshinima";
-        Patch(Path.Combine(game, @"APBGame\Config\APBMachineOptions.ini"), line =>
+        if (!String.Equals(pack, "original", StringComparison.OrdinalIgnoreCase)) throw new IOException(PendingReview);
+        if (quality < 1 || quality > 5) throw new IOException("Недопустимый уровень графики APB.");
+        string file = Path.Combine(game, @"APBGame\Config\APBMachineOptions.ini");
+        if (!File.Exists(file)) throw new IOException("Не найден актуальный APBMachineOptions.ini. Проверьте файлы игры.");
+        // A unique existing key is required. Preserve every other byte,
+        // including encoding, original line endings, whitespace and comments.
+        byte[] original = File.ReadAllBytes(file);
+        string text;
+        Encoding encoding;
+        using (var stream = new MemoryStream(original))
+        using (var reader = new StreamReader(stream, Encoding.Default, true))
         {
-            line = Replace(line, "VideoQuality=", "VideoQuality=" + quality);
-            if (!potato) return line;
-            line = Replace(line, "AllowFog=", "AllowFog=False");
-            line = Replace(line, "Bloom=", "Bloom=False");
-            line = Replace(line, "HighQualityBloom=", "HighQualityBloom=False");
-            line = Replace(line, "DynamicShadows=", "DynamicShadows=False");
-            line = Replace(line, "bAllowStaticDecals=", "bAllowStaticDecals=False");
-            line = Replace(line, "bAllowBlobShadows=", "bAllowBlobShadows=False");
-            return line;
-        });
+            text = reader.ReadToEnd();
+            encoding = reader.CurrentEncoding;
+        }
+        byte[] preamble = encoding.GetPreamble();
+        bool hadPreamble = preamble.Length > 0 && original.Length >= preamble.Length;
+        for (int i = 0; hadPreamble && i < preamble.Length; i++)
+            if (original[i] != preamble[i]) hadPreamble = false;
+        int offset = hadPreamble ? preamble.Length : 0;
+        byte[] originalText = encoding.GetBytes(text);
+        if (original.Length != offset + originalText.Length)
+            throw new IOException("Не удалось сохранить исходную кодировку графики.");
+        for (int i = 0; i < originalText.Length; i++)
+            if (original[offset + i] != originalText[i]) throw new IOException("Не удалось сохранить исходную кодировку графики.");
+        string[] lines = System.Text.RegularExpressions.Regex.Split(text, "(\\r\\n|\\n|\\r)");
+        bool section = false;
+        int found = 0, selected = -1;
+        var keyPattern = new System.Text.RegularExpressions.Regex(@"^(\s*VideoQuality\s*=\s*)([1-5])(\s*(?:[;#].*)?)$",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        for (int i = 0; i < lines.Length; i += 2)
+        {
+            string trimmed = lines[i].Trim();
+            if (trimmed.StartsWith("[") && trimmed.EndsWith("]"))
+                section = String.Equals(trimmed, "[SystemSettings]", StringComparison.OrdinalIgnoreCase);
+            int eq = trimmed.IndexOf('=');
+            if (section && eq > 0 && String.Equals(trimmed.Substring(0, eq).Trim(), "VideoQuality", StringComparison.OrdinalIgnoreCase))
+            {
+                found++;
+                if (keyPattern.IsMatch(lines[i])) selected = i;
+            }
+        }
+        if (found != 1 || selected < 0) throw new IOException("Не найдена единственная корректная настройка [SystemSettings] VideoQuality. Выполните Repair.");
+        var match = keyPattern.Match(lines[selected]);
+        lines[selected] = match.Groups[1].Value + quality.ToString() + match.Groups[3].Value;
+        byte[] newText = encoding.GetBytes(String.Concat(lines));
+        byte[] output = new byte[offset + newText.Length];
+        if (offset > 0) Buffer.BlockCopy(original, 0, output, 0, offset);
+        Buffer.BlockCopy(newText, 0, output, offset, newText.Length);
+        if (!LocalIconPatch.SameBytes(original, output)) File.WriteAllBytes(file, output);
     }
 
     string SelectedGraphicsPack()
@@ -4710,7 +4786,7 @@ sealed class MainForm : Form
 
     void UpdateGraphicsEnabled()
     {
-        bool on = boxes[1].Checked;
+        bool on = true; // Preview only while author packs are being reviewed.
         bool fixedQuality = SelectedGraphicsPack() == "hoshinima";
         gfxPack.Enabled = on;
         gfxQuality.Enabled = on && !fixedQuality;
@@ -4735,21 +4811,30 @@ sealed class MainForm : Form
 
     void UpdateModuleControls()
     {
+        for (int i = 0; i < boxes.Length; i++)
+        {
+            bool allowed = ModuleInstallAllowed(i, locDraftMode, SelectedGraphicsPack());
+            boxes[i].Enabled = allowed;
+            if (i == 1) boxes[i].Text = titles[i] + (allowed ? "" : " (на проверке)");
+            if (!allowed && boxes[i].Checked) boxes[i].Checked = false;
+        }
         bool performance = boxes[0].Checked;
-        foreach (Control child in new Control[] { ram16, ram32, gc60, gc0, fpsUnlock, fpsCustom })
+        foreach (Control child in new Control[] { ram16, ram32, gc60, fpsUnlock, fpsCustom })
             child.Enabled = performance;
+        gc0.Enabled = false;
+        if (gc0.Checked) gc60.Checked = true;
         UpdateFpsControls();
         UpdateGraphicsEnabled();
-        bool localization = boxes[4].Checked;
+        // Author schemes can be inspected even without an enabled install module.
         foreach (Control child in new Control[] { locScheme, locStages, locEquipText, locEquipIcons,
             locWeaponIcons, locEngineFont, locGroupDim, locAltShadow })
-            child.Enabled = localization && !locDraftMode;
+            child.Enabled = !locDraftMode;
         locEditorButton.Text = locDraftMode ? "Свой набор ✓" : "Свой набор";
 
         int count = 0;
         foreach (var box in boxes) if (box.Checked) count++;
         moduleSummary.Text = "Выбрано модулей: " + count + "/" + boxes.Length;
-        clearModules.Text = count == 0 ? "Выбрать всё" : "Снять все галочки";
+        clearModules.Text = count == 0 ? "Выбрать доступное" : "Снять все галочки";
         install.Enabled = count > 0 && !fileOperationBusy && !updateBusy;
         if (nav[0] == null) return;
         int[] map = { 0, 1, 2, 4, 5, 6 };
@@ -4768,7 +4853,9 @@ sealed class MainForm : Form
     {
         bool selectAll = true;
         foreach (var box in boxes) if (box.Checked) { selectAll = false; break; }
-        foreach (var box in boxes) box.Checked = selectAll;
+        // Visual drafts remain isolated from other modules, even when selecting all.
+        for (int i = 0; i < boxes.Length; i++)
+            boxes[i].Checked = selectAll && (locDraftMode ? i == 4 : ModuleInstallAllowed(i, false, SelectedGraphicsPack()));
         UpdateModuleControls();
     }
 
@@ -4777,141 +4864,9 @@ sealed class MainForm : Form
         if (openSection == 1) ShowSectionDescription(1);
     }
 
-    void ApplyLogin(string game, bool black)
-    {
-        string map = black ? "UIDistrict_DistrictSelect.apb" : "APBLoginLevel.apb";
-        foreach (string name in new[] { "APBEngine.ini", "DefaultEngine.ini" })
-        {
-            string path = Path.Combine(game, @"APBGame\Config", name);
-            if (!File.Exists(path)) continue;
-            Patch(path, line =>
-            {
-                if (line.StartsWith("Map=") && (line.Contains("APBLoginLevel") || line.Contains("UIDistrict_DistrictSelect")))
-                    return "Map=" + map;
-                if (line.StartsWith("LocalMap=") && (line.Contains("APBLoginLevel") || line.Contains("UIDistrict_DistrictSelect")))
-                    return "LocalMap=" + map;
-                return line;
-            });
-        }
-    }
-
-    void ApplyUi(string game)
-    {
-        File.Copy(Path.Combine(root, @"APBGame\Config\DefaultUI.ini"), Path.Combine(game, @"APBGame\Config\DefaultUI.ini"), true);
-        File.Copy(Path.Combine(root, @"APBGame\Config\APBUI.ini"), Path.Combine(game, @"APBGame\Config\APBUI.ini"), true);
-    }
-
-    void ApplyLocalization(string game)
-    {
-        string ger = Path.Combine(game, @"APBGame\Localization\GER");
-        string source = Path.Combine(root, @"APBGame\Localization\GER");
-        Directory.CreateDirectory(ger);
-        foreach (string file in Directory.GetFiles(source))
-            File.Copy(file, Path.Combine(ger, Path.GetFileName(file)), true);
-
-        string scheme = SelectedLocScheme();
-        if (scheme != "hoshinima") ExtractLocZip(Path.Combine(root, "LocPacks", "schemes", scheme + ".zip"), ger);
-        if (locEngineFont.Checked) ExtractLocZip(Path.Combine(root, "LocPacks", "schemes", "enginefont.zip"), ger);
-        if (locAltShadow.Checked) ExtractLocZip(Path.Combine(root, "LocPacks", "altshadow.zip"), ger);
-
-        foreach (string name in new[] { "WeaponItemTypes.GER", "VehicleItemTypes.GER", "ChatMessageCategories.GER", "StreetName.GER" })
-        {
-            string from = Path.Combine(source, name);
-            if (File.Exists(from)) File.Copy(from, Path.Combine(ger, name), true);
-        }
-
-        if (scheme != "hoshinima" || !locStages.Checked || locEquipIcons.Checked || locEngineFont.Checked || locAltShadow.Checked)
-            WriteMissionTitles(ger);
-
-        if (locWeaponIcons.Checked)
-        {
-            string icons = Path.Combine(root, "LocPacks", "addons", locEngineFont.Checked ? "weapon-icons-engine.GER" : "weapon-icons.GER");
-            if (File.Exists(icons)) File.Copy(icons, Path.Combine(ger, "ShopUIFilters.GER"), true);
-        }
-        if (locGroupDim.Checked)
-        {
-            string dim = Path.Combine(root, "LocPacks", "addons", "group-dim.GER");
-            if (File.Exists(dim)) File.Copy(dim, Path.Combine(ger, "HudGroupStates.GER"), true);
-            string ui = Path.Combine(game, @"APBGame\Config\DefaultUI.ini");
-            if (File.Exists(ui)) SetKey(ui, "OverlaySceneAlphaModulation=", "OverlaySceneAlphaModulation=1");
-        }
-    }
-
-    void ExtractLocZip(string zip, string ger)
-    {
-        if (!File.Exists(zip)) throw new Exception("Не найден пакет локализации: " + Path.GetFileName(zip));
-        string temp = Path.Combine(Path.GetDirectoryName(ger), Guid.NewGuid().ToString("N"));
-        try
-        {
-            ZipFile.ExtractToDirectory(zip, temp);
-            foreach (string file in Directory.GetFiles(temp, "*.*", SearchOption.AllDirectories))
-                File.Copy(file, Path.Combine(ger, Path.GetFileName(file)), true);
-        }
-        finally
-        {
-            if (Directory.Exists(temp)) Directory.Delete(temp, true);
-        }
-    }
-
-    void WriteMissionTitles(string ger)
-    {
-        string addon = Path.Combine(root, "LocPacks", "addons");
-        string stagesFile = Path.Combine(addon, locEngineFont.Checked ? "stages-engine.GER" : "stages-text.GER");
-        string iconsFile = Path.Combine(addon, locEngineFont.Checked ? "icons-engine.GER" : "icons-vanilla.GER");
-        string[] stages = File.ReadAllLines(stagesFile, Encoding.Default);
-        string[] icons = File.ReadAllLines(iconsFile, Encoding.Default);
-        var stageByKey = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (string line in stages)
-        {
-            int eq = line.IndexOf('=');
-            if (eq > 0) stageByKey[line.Substring(0, eq)] = line.Substring(eq + 1);
-        }
-        var output = new List<string>();
-        string[] sourceLines = locEquipIcons.Checked ? icons : stages;
-        foreach (string line in sourceLines)
-        {
-            int eq = line.IndexOf('=');
-            if (eq <= 0 || !line.EndsWith("MissionTitle", StringComparison.OrdinalIgnoreCase) && line.IndexOf("_MissionTitle=", StringComparison.OrdinalIgnoreCase) < 0)
-            {
-                output.Add(line);
-                continue;
-            }
-            string key = line.Substring(0, eq);
-            string value = line.Substring(eq + 1);
-            string stageLine;
-            string stage = "";
-            if (stageByKey.TryGetValue(key, out stageLine))
-            {
-                int start = stageLine.IndexOf('[');
-                int end = stageLine.IndexOf(']', start + 1);
-                if (start >= 0 && end > start) stage = stageLine.Substring(start, end - start + 1) + " ";
-            }
-            if (!locStages.Checked) value = StripStage(value);
-            else if (locEquipIcons.Checked && stage.Length > 0 && value.IndexOf(stage.Trim(), StringComparison.Ordinal) < 0)
-                value = InsertStage(value, stage);
-            output.Add(key + "=" + value);
-        }
-        File.WriteAllLines(Path.Combine(ger, "MissionTemplates.GER"), output.ToArray(), Encoding.Default);
-    }
-
-    static string StripStage(string value)
-    {
-        int start = value.IndexOf('[');
-        int end = start >= 0 ? value.IndexOf(']', start + 1) : -1;
-        if (start < 0 || end < 0) return value;
-        string inside = value.Substring(start + 1, end - start - 1);
-        if (inside.IndexOf(':') < 0) return value;
-        int remove = end + 1;
-        if (remove < value.Length && value[remove] == ' ') remove++;
-        return value.Remove(start, remove - start);
-    }
-
-    static string InsertStage(string value, string stage)
-    {
-        int colorEnd = value.IndexOf('>');
-        if (colorEnd < 0) return stage + value;
-        return value.Substring(0, colorEnd + 1) + stage + value.Substring(colorEnd + 1);
-    }
+    // Whole-file localization, login and UI copying were retired. Author packs
+    // are read-only references; installed localization uses SavedVisualPlan.
+    void ApplyLocalization(string game) { throw new IOException(PendingReview); }
 
     string SelectedLocScheme()
     {
@@ -4950,75 +4905,6 @@ sealed class MainForm : Form
         locAltShadow.Checked = IsOn(data, "localt");
         UpdateModuleControls();
         ShowLocDescription("module");
-    }
-
-    void ApplyBinds(string game)
-    {
-        Directory.CreateDirectory(Path.Combine(game, @"APBGame\Localization\INT"));
-        File.Copy(Path.Combine(root, @"APBGame\Config\DefaultInput.ini"), Path.Combine(game, @"APBGame\Config\DefaultInput.ini"), true);
-        File.Copy(Path.Combine(root, @"APBGame\Config\Default-FRA-Input.ini"), Path.Combine(game, @"APBGame\Config\Default-FRA-Input.ini"), true);
-        File.Copy(Path.Combine(root, @"APBGame\Localization\INT\Options.int"), Path.Combine(game, @"APBGame\Localization\INT\Options.int"), true);
-    }
-
-    void ApplyFx(string game)
-    {
-        foreach (string name in new[] { "APBGame.ini", "DefaultGame.ini" })
-        {
-            Patch(Path.Combine(game, @"APBGame\Config", name), line =>
-            {
-                line = Replace(line, "m_bEnableMuzzleFlash=", "m_bEnableMuzzleFlash=false");
-                line = Replace(line, "m_bParticleMuzzleFlash=", "m_bParticleMuzzleFlash=false");
-                line = Replace(line, "m_bEnableMagazineCasings=", "m_bEnableMagazineCasings=false");
-                line = Replace(line, "m_nMaxDeadRagDollPawns=", "m_nMaxDeadRagDollPawns=0");
-                line = Replace(line, "m_bDeathAnimations=", "m_bDeathAnimations=false");
-                line = Replace(line, "m_cfg_nMaxNumberOfNPCRagdolls=", "m_cfg_nMaxNumberOfNPCRagdolls=0");
-                line = Replace(line, "m_cfg_nHardMaxNumberOfNPCRagdolls=", "m_cfg_nHardMaxNumberOfNPCRagdolls=0");
-                return line;
-            });
-        }
-    }
-
-    void UpdateShortcut(string game, bool localization)
-    {
-        string exe = Path.Combine(game, @"Binaries\APB.exe");
-        string arguments = localization ? "-language=1031 -nomovies -nosplash" : "-nomovies -nosplash";
-        string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-        string lnk = Path.Combine(desktop, "APB Reloaded.lnk");
-        string target = exe;
-        string shortcutArgs = arguments;
-        try
-        {
-            string script =
-                "$a = New-ScheduledTaskAction -Execute $env:APB_EXE -Argument $env:APB_ARGS -WorkingDirectory $env:APB_DIR; " +
-                "$p = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Highest; " +
-                "$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero); " +
-                "Register-ScheduledTask -TaskName 'APB Reloaded' -Action $a -Principal $p -Settings $s -Force | Out-Null";
-            var start = new ProcessStartInfo("powershell.exe", "-NoProfile -Command \"" + script + "\"");
-            start.CreateNoWindow = true;
-            start.UseShellExecute = false;
-            start.EnvironmentVariables["APB_EXE"] = exe;
-            start.EnvironmentVariables["APB_ARGS"] = arguments;
-            start.EnvironmentVariables["APB_DIR"] = Path.Combine(game, "Binaries");
-            Process task = Process.Start(start);
-            task.WaitForExit();
-            if (task.ExitCode == 0)
-            {
-                target = Path.Combine(Environment.SystemDirectory, "schtasks.exe");
-                shortcutArgs = "/run /tn \"APB Reloaded\"";
-            }
-        }
-        catch
-        {
-        }
-        Type t = Type.GetTypeFromProgID("WScript.Shell");
-        object shell = Activator.CreateInstance(t);
-        object shortcut = t.InvokeMember("CreateShortcut", System.Reflection.BindingFlags.InvokeMethod, null, shell, new object[] { lnk });
-        Type st = shortcut.GetType();
-        st.InvokeMember("TargetPath", System.Reflection.BindingFlags.SetProperty, null, shortcut, new object[] { target });
-        st.InvokeMember("Arguments", System.Reflection.BindingFlags.SetProperty, null, shortcut, new object[] { shortcutArgs });
-        st.InvokeMember("WorkingDirectory", System.Reflection.BindingFlags.SetProperty, null, shortcut, new object[] { Path.Combine(game, "Binaries") });
-        st.InvokeMember("IconLocation", System.Reflection.BindingFlags.SetProperty, null, shortcut, new object[] { exe + ",0" });
-        st.InvokeMember("Save", System.Reflection.BindingFlags.InvokeMethod, null, shortcut, null);
     }
 
     internal static string NewerRelease(string installed, string tag)
@@ -6156,6 +6042,7 @@ sealed class GameBackup : IDisposable
         foreach (var item in state)
         {
             if (!item.Key.StartsWith(Ger + "\\", StringComparison.OrdinalIgnoreCase) || selected.Contains(item.Key)) continue;
+            if (!MainForm.VisualInstallFileAllowed(item.Key.Substring(Ger.Length + 1))) continue;
             if (item.Value == Folder || item.Value == Missing) continue;
             if (before.At(item.Key) != item.Value)
                 throw new IOException("Есть изменения локализации вне VibeConfig. Сначала сохраните их отдельно.");
@@ -6200,6 +6087,9 @@ sealed class GameBackup : IDisposable
         foreach (var item in staged)
         {
             if (item.Value == Missing || item.Value == before.At(item.Key)) continue;
+            if (item.Key.StartsWith(Ger + "\\", StringComparison.OrdinalIgnoreCase))
+                Require(MainForm.VisualInstallFileAllowed(item.Key.Substring(Ger.Length + 1)) && item.Value != Folder,
+                    "Недопустимый файл локализации: " + item.Key);
             Require(item.Value != Folder || before.At(item.Key) == Missing, item.Key);
             plan.Add(item.Key, item.Value);
         }
@@ -6207,6 +6097,7 @@ sealed class GameBackup : IDisposable
         if (localization)
             foreach (var item in state)
                 if (item.Key.StartsWith(Ger + "\\", StringComparison.OrdinalIgnoreCase) &&
+                    MainForm.VisualInstallFileAllowed(item.Key.Substring(Ger.Length + 1)) &&
                     item.Value != Missing && baseline.At(item.Key) == Missing &&
                     before.At(item.Key) == item.Value && staged.At(item.Key) == Missing)
                     plan[item.Key] = Missing;

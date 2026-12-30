@@ -45,6 +45,11 @@ static class VersionGuardTests
             string intMarket = Path.Combine(intDir, "MarketplaceTimeLeft.INT");
             string gerMenu = Path.Combine(gerDir, menu), gerMarket = Path.Combine(gerDir, market);
             string personal = Path.Combine(gerDir, "Personal.GER");
+            string eula = Path.Combine(gerDir, "eUlA.gEr"), coc = Path.Combine(gerDir, "COC.GER");
+            File.WriteAllText(eula, "legal original EULA");
+            File.WriteAllText(coc, "legal original COC");
+            string unknown = Path.Combine(gerDir, "UserData.bin");
+            File.WriteAllText(unknown, "unrelated binary fixture");
             string m = "[HUDPopUpMenuItems]\r\n" + kMenu + "=Options\r\nOther=Keep me\r\n";
             string t = "[MarketplaceTimeLeft]\r\n" + kMarket + "=<<30m\r\nOther=Keep me\r\n";
             string originalGer = m.Replace("=Options", "=Persoenliche Optionen");
@@ -63,6 +68,29 @@ static class VersionGuardTests
             onlyMarket[market] = both[market];
             Action<string> noOtherModules = stage => { };
             Func<string, bool> yes = message => true;
+            foreach (string forbidden in new[] { "EULA.GER", "eUlA.gEr", "COC.GER", "Privacy.GER",
+                "SecurityViolations.GER", "TOS.GER", "PatchNotes.GER", "..\\HUDPopUpMenuItems.GER", "../HUDPopUpMenuItems.GER",
+                "HUDPopUpMenuItems.exe", "Sub\\HUDPopUpMenuItems.GER", "HUDPopUpMenuItems.GER:evil", "UserData.bin" })
+            {
+                Assert(!MainForm.VisualInstallFileAllowed(forbidden), "unsafe localization path rejected: " + forbidden);
+                bool forbiddenRejected = false;
+                var invalid = new System.Collections.Generic.Dictionary<string, System.Collections.Generic.Dictionary<string, string>>();
+                invalid[forbidden] = new System.Collections.Generic.Dictionary<string, string> { { kMenu, gear } };
+                try { using (var backup = new GameBackup(folder)) backup.Run(false, true, noOtherModules, yes, null, invalid); }
+                catch (IOException) { forbiddenRejected = true; }
+                Assert(forbiddenRejected && File.ReadAllText(eula) == "legal original EULA" &&
+                    File.ReadAllText(coc) == "legal original COC" && File.ReadAllText(unknown) == "unrelated binary fixture",
+                    "transaction rejects unsafe file and preserves legal/player files");
+            }
+            Assert(!MainForm.IsVisualLocalizationKey(menu, "Legal|EULA") &&
+                !MainForm.IsVisualLocalizationKey("APBUserInterface.GER", "WeaponHUD|Reload"),
+                "system and gameplay messages not installable");
+            var illegalKey = new System.Collections.Generic.Dictionary<string, System.Collections.Generic.Dictionary<string, string>>();
+            illegalKey[menu] = new System.Collections.Generic.Dictionary<string, string> { { "Legal|EULA", gear } };
+            bool keyRejected = false;
+            try { using (var backup = new GameBackup(folder)) backup.Run(false, true, noOtherModules, yes, null, illegalKey); }
+            catch (IOException) { keyRejected = true; }
+            Assert(keyRejected && LocalIconPatch.SameBytes(menuOriginal, File.ReadAllBytes(gerMenu)), "protected key transaction rejected without writes");
             Assert(LocalIconPatch.SelfTest() == 8, "eight pure localization text tests");
             Assert(LocalIconPatch.StyleSelfTest() == 5, "five style color and label tests");
             using (var backup = new GameBackup(folder)) backup.Run(false, true, noOtherModules, yes, null, both);
@@ -81,6 +109,8 @@ static class VersionGuardTests
             using (var backup = new GameBackup(folder)) backup.Run(true, false, noOtherModules, yes);
             Assert(LocalIconPatch.SameBytes(menuOriginal, File.ReadAllBytes(gerMenu)) && !File.Exists(gerMarket) && File.ReadAllText(personal) == "player-owned file",
                 "visual preset rollback preserves all original and unrelated localization files");
+            Assert(File.ReadAllText(eula) == "legal original EULA" && File.ReadAllText(coc) == "legal original COC" &&
+                File.ReadAllText(unknown) == "unrelated binary fixture", "legal and unrelated extensions survive normal install, switches and rollback");
 
             // Same client version, but official Repair refreshed a previously restored localization file.
             string repairedGer = m.Replace("=Options", "=Repaired options");
@@ -128,19 +158,34 @@ static class VersionGuardTests
             var ram = Field<SkinRadio>(form, "ram32");
             var gc = Field<SkinRadio>(form, "gc0");
             var fps = Field<SkinRadio>(form, "fpsCustom");
+            bool defaultNone = true;
+            foreach (var box in boxes) if (box.Checked) defaultNone = false;
+            Assert(defaultNone, "new safe preset has no modules selected");
+            var old = new System.Collections.Generic.Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var key in new[] { "perf", "gfx", "login", "ui", "loc", "bind", "fx" }) old[key] = "1";
+            old["gfxpack"] = "hoshinima"; old["gc"] = "0";
+            MainForm.SanitizePresetForSafety(old);
+            Assert(old["perf"] == "1" && old["gc"] == "60" && old["gfx"] == "0" && old["login"] == "0" &&
+                old["ui"] == "0" && old["loc"] == "0" && old["bind"] == "0" && old["fx"] == "0",
+                "old preset normalizes risky module and GC flags to safe off");
+            old["locdraft"] = "1"; old["loc"] = "1"; old["gfxpack"] = "original"; old["gfx"] = "1";
+            MainForm.SanitizePresetForSafety(old);
+            Assert(old["loc"] == "1" && old["gfx"] == "1", "safe draft and standard graphics selections survive preset migration");
+            Assert(typeof(MainForm).GetMethod("UpdateShortcut", System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.NonPublic) == null, "automatic scheduled task and shortcut creation entry point removed");
             boxes[0].Checked = true;
-            ram.Checked = gc.Checked = fps.Checked = true;
-            Assert(ram.Checked && gc.Checked && fps.Checked, "RAM, GC and FPS radio groups are independent");
+            ram.Checked = fps.Checked = true;
+            Assert(ram.Checked && !gc.Enabled && fps.Checked, "RAM and FPS remain independent; risky GC0 stays disabled");
             boxes[0].Checked = false;
-            Assert(!ram.Enabled && !gc.Enabled && !fps.Enabled && ram.Checked && gc.Checked && fps.Checked,
+            Assert(!ram.Enabled && !gc.Enabled && !fps.Enabled && ram.Checked && !gc.Checked && fps.Checked,
                 "disabled performance preserves options but prevents interaction");
             boxes[0].Checked = true;
-            Assert(ram.Enabled && gc.Enabled && fps.Enabled && ram.Checked && gc.Checked && fps.Checked,
+            Assert(ram.Enabled && !gc.Enabled && fps.Enabled && ram.Checked && !gc.Checked && fps.Checked,
                 "performance re-enabled with previous choices");
             boxes[1].Checked = false;
             boxes[4].Checked = false;
-            Assert(!Field<SkinCombo>(form, "gfxPack").Enabled && !Field<SkinCombo>(form, "locScheme").Enabled &&
-                !Field<SkinCheck>(form, "locStages").Enabled, "disabled graphics/localization lock subordinate controls");
+            Assert(Field<SkinCombo>(form, "gfxPack").Enabled && Field<SkinCombo>(form, "locScheme").Enabled &&
+                Field<SkinCheck>(form, "locStages").Enabled, "held author graphics/localization remain inspectable");
             boxes[1].Checked = true;
             var qualitySteps = Field<QualitySteps>(form, "gfxQuality");
             var graphicsPack = Field<SkinCombo>(form, "gfxPack");
@@ -155,7 +200,14 @@ static class VersionGuardTests
             Assert(qualitySteps.Enabled && (int)selectedQuality.Invoke(form, null) == 1,
                 "other graphics packs retain five selectable levels");
             qualitySteps.SelectedIndex = 4;
-            Assert((int)selectedQuality.Invoke(form, null) == 5, "quality step selection maps to actual bucket five");
+            Assert((int)selectedQuality.Invoke(form, null) == 5, "quality step preview maps to bucket five");
+            foreach (int i in new[] { 1, 2, 3, 5, 6 })
+            {
+                boxes[i].Checked = true;
+                Assert(!boxes[i].Checked && !boxes[i].Enabled, "held module cannot be enabled through old UI state");
+            }
+            graphicsPack.SelectedIndex = graphicsPack.Items.Count - 1;
+            Assert(boxes[1].Enabled && qualitySteps.Enabled, "standard graphics option is writable");
             var toggle = typeof(MainForm).GetMethod("ToggleAllModules", System.Reflection.BindingFlags.Instance |
                 System.Reflection.BindingFlags.NonPublic);
             toggle.Invoke(form, null);
@@ -163,9 +215,9 @@ static class VersionGuardTests
             foreach (var box in boxes) if (box.Checked) none = false;
             Assert(none && !Field<SkinButton>(form, "install").Enabled, "clear all disables install with no selected modules");
             toggle.Invoke(form, null);
-            bool all = true;
-            foreach (var box in boxes) if (!box.Checked) all = false;
-            Assert(all && Field<SkinButton>(form, "install").Enabled, "select all re-enables modules and install");
+            Assert(boxes[0].Checked && boxes[1].Checked && !boxes[2].Checked && !boxes[3].Checked &&
+                !boxes[4].Checked && !boxes[5].Checked && !boxes[6].Checked && Field<SkinButton>(form, "install").Enabled,
+                "select available enables only performance and standard graphics");
             Assert(MainForm.NewerRelease("1.7.0", "v1.8.0") == "1.8.0", "new release is recognized");
             Assert(MainForm.NewerRelease("1.7.0", "v1.7.0") == null &&
                 MainForm.NewerRelease("1.7.0", "v1.6.9") == null &&
@@ -386,13 +438,27 @@ static class VersionGuardTests
         string sourceGfx = Path.Combine(gfxFolder, "source.ini");
         File.WriteAllText(sourceGfx, "fixture graphics source");
         string machine = Path.Combine(gfxFolder, @"APBGame\Config\APBMachineOptions.ini");
-        File.WriteAllText(machine, "VideoQuality=5\r\nAllowFog=True\r\nBloom=True\r\n");
-        MainForm.ApplyGraphicsPack(gfxFolder, sourceGfx, "hoshinima", 5);
-        Assert(File.ReadAllText(machine).Contains("VideoQuality=3") && File.ReadAllText(machine).Contains("AllowFog=False") &&
-            File.ReadAllText(Path.Combine(gfxFolder, @"APBGame\Config\APBCompat.ini")) == "fixture graphics source",
-            "HOSHINIMA copies the source and forces level three even with an old maximum-quality preset");
-        MainForm.ApplyGraphicsPack(gfxFolder, sourceGfx, "flaws", 1);
-        Assert(File.ReadAllText(machine).Contains("VideoQuality=1"), "multi-level graphics packs still write the requested level");
+        string machineOriginal = "[Other]\r\nVideoQuality=5\r\n[SystemSettings]\r\nVideoQuality=5\r\nAllowFog=True\r\nBloom=True\r\n";
+        File.WriteAllText(machine, machineOriginal);
+        foreach (string author in new[] { "hoshinima", "flaws", "lazer-mix", "lazer-low", "lazer-high", "writch", "../bad" })
+        {
+            bool refused = false;
+            try { MainForm.ApplyGraphicsPack(gfxFolder, sourceGfx, author, 1); }
+            catch (IOException) { refused = true; }
+            Assert(refused && File.ReadAllText(machine) == machineOriginal &&
+                !File.Exists(Path.Combine(gfxFolder, @"APBGame\Config\APBCompat.ini")), "held author pack cannot write game files");
+        }
+        MainForm.ApplyGraphicsPack(gfxFolder, null, "original", 2);
+        Assert(File.ReadAllText(machine).Contains("[Other]\r\nVideoQuality=5") &&
+            File.ReadAllText(machine).Contains("[SystemSettings]\r\nVideoQuality=2\r\nAllowFog=True\r\nBloom=True"),
+            "ordinary APB quality changes only its existing section key");
+        File.WriteAllText(machine, "[SystemSettings]\r\nVideoQuality=1\r\nVideoQuality=2\r\n");
+        byte[] duplicate = File.ReadAllBytes(machine);
+        bool duplicateRejected = false;
+        try { MainForm.ApplyGraphicsPack(gfxFolder, null, "original", 3); }
+        catch (IOException) { duplicateRejected = true; }
+        Assert(duplicateRejected && LocalIconPatch.SameBytes(duplicate, File.ReadAllBytes(machine)),
+            "ambiguous graphics key rejected without writing");
         Func<string, bool> yes = message => true;
         Action<string> customA = stage => File.WriteAllText(Path.Combine(stage, @"Engine\Config\BaseEngine.ini"), "custom-A");
         Action<string> customB = stage => File.WriteAllText(Path.Combine(stage, @"Engine\Config\BaseEngine.ini"), "custom-B");
