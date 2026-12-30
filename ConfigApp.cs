@@ -81,6 +81,7 @@ sealed class MainForm : Form
     readonly SkinButton repair = new SkinButton();
     readonly SkinButton rollback = new SkinButton();
     readonly SkinButton install = new SkinButton();
+    readonly SkinButton previewChanges = new SkinButton();
     readonly SkinButton clearModules = new SkinButton();
     readonly Label moduleSummary = new HudLabel();
     readonly SkinButton updateButton = new SkinButton();
@@ -316,6 +317,13 @@ sealed class MainForm : Form
         feedbackButton.Click += (s, e) => OpenFeedback();
         feedbackTip.SetToolTip(feedbackButton, "Обратная связь: сообщить об ошибке или предложить улучшение");
         feedbackTip.AutoPopDelay = 7000;
+        previewChanges.Name = "previewChanges";
+        previewChanges.Text = "Проверить изменения";
+        previewChanges.AccessibleName = "Проверить изменения выбранных модулей";
+        previewChanges.Size = new Size(172, 36);
+        previewChanges.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        previewChanges.Click += (sender, args) => PreviewSelectedChanges();
+        feedbackTip.SetToolTip(previewChanges, "Показывает план выбранных изменений без записи в игру.");
         Disposed += (s, e) => feedbackTip.Dispose();
 
         left.Left = 24;
@@ -421,6 +429,7 @@ sealed class MainForm : Form
         Controls.Add(deletePreset);
         Controls.Add(themeButton);
         Controls.Add(feedbackButton);
+        Controls.Add(previewChanges);
         Controls.Add(left);
         Controls.Add(right);
         right.Paint += (s, e) => PaintCard(right, e);
@@ -480,6 +489,8 @@ sealed class MainForm : Form
         themeButton.Top = 28;
         feedbackButton.Left = themeButton.Left - feedbackButton.Width - 8;
         feedbackButton.Top = themeButton.Top;
+        previewChanges.Left = feedbackButton.Left - previewChanges.Width - 8;
+        previewChanges.Top = themeButton.Top;
         browse.Left = ClientSize.Width - browse.Width - 24;
         gameFrame.Width = browse.Left - gameFrame.Left - 12;
         gameBox.Width = gameFrame.Width - 20;
@@ -558,6 +569,7 @@ sealed class MainForm : Form
         themeButton.Text = "Персонализация";
         StyleButton(themeButton, card, text, hover, press);
         StyleButton(feedbackButton, card, text, hover, press);
+        StyleButton(previewChanges, card, text, hover, press);
         StyleButton(browse, card, text, hover, press);
         StyleButton(repair, card, text, hover, press);
         StyleButton(rollback, card, text, hover, press);
@@ -4402,6 +4414,79 @@ sealed class MainForm : Form
             ApplyGraphicsPack(game, null, SelectedGraphicsPack(), SelectedGraphicsQuality());
     }
 
+    void PreviewSelectedChanges()
+    {
+        if (fileOperationBusy || updateBusy || !previewChanges.Enabled) return;
+        bool visualOnly = boxes[4].Checked && locDraftMode;
+        Dictionary<string, Dictionary<string, string>> visual = null;
+        try
+        {
+            if (visualOnly)
+            {
+                for (int i = 0; i < boxes.Length; i++)
+                    if (i != 4 && boxes[i].Checked)
+                        throw new IOException("Для проверки собственного набора оставьте выбранной только локализацию.");
+                visual = SavedVisualPlan();
+            }
+            fileOperationBusy = true;
+            previewChanges.Enabled = install.Enabled = rollback.Enabled = repair.Enabled = updateButton.Enabled = false;
+            status.Text = "Проверка выбранных изменений...";
+            status.Refresh();
+            Action<string> prepare = visualOnly ? (Action<string>)(stage => { }) : PreparePreset;
+            string summary;
+            using (var backup = new GameBackup(GamePath))
+                summary = backup.Preview(boxes[4].Checked, prepare, visual);
+            status.Text = "Проверка завершена. Файлы игры не изменены.";
+            ShowPlanReview(summary, false);
+        }
+        catch (Exception ex) { FileError(ex); }
+        finally
+        {
+            fileOperationBusy = false;
+            rollback.Enabled = repair.Enabled = updateButton.Enabled = true;
+            UpdateModuleControls();
+        }
+    }
+
+    bool ConfirmPlan(string summary) { return ShowPlanReview(summary, true); }
+
+    bool ShowPlanReview(string summary, bool allowApply)
+    {
+        using (var dialog = new Form())
+        {
+            dialog.Text = allowApply ? "VibeConfig — подтверждение изменений" : "VibeConfig — проверка без записи";
+            dialog.StartPosition = FormStartPosition.CenterParent;
+            dialog.ClientSize = new Size(760, 520);
+            dialog.MinimumSize = new Size(600, 400);
+            dialog.MaximizeBox = false;
+            dialog.MinimizeBox = false;
+            dialog.ShowInTaskbar = false;
+            dialog.Font = new Font(Font.FontFamily, 10);
+            dialog.BackColor = Skin.Panel;
+            dialog.ForeColor = Skin.Text;
+            var title = new Label { Text = allowApply ? "Проверьте план перед установкой" : "Предпросмотр изменений — игра не изменена",
+                Left = 18, Top = 14, Width = 724, Height = 26, ForeColor = Skin.Text,
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            title.Font = new Font(dialog.Font.FontFamily, 13, FontStyle.Bold);
+            var text = new TextBox { Name = "planDetails", AccessibleName = "Перечень файлов и изменяемых параметров",
+                Left = 18, Top = 48, Width = 724, Height = 400, Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right,
+                Multiline = true, ReadOnly = true, WordWrap = true, ScrollBars = ScrollBars.Vertical,
+                ForeColor = Skin.Text, BackColor = Skin.Field, BorderStyle = BorderStyle.FixedSingle, Text = summary };
+            var cancel = new SkinButton { Name = "planCancel", Text = allowApply ? "Отмена" : "Закрыть", Width = 160, Height = 36,
+                Left = 582, Top = 465, Anchor = AnchorStyles.Bottom | AnchorStyles.Right, DialogResult = DialogResult.Cancel };
+            dialog.Controls.Add(title); dialog.Controls.Add(text); dialog.Controls.Add(cancel);
+            dialog.CancelButton = cancel;
+            if (allowApply)
+            {
+                var apply = new SkinButton { Name = "planApply", Text = "Применить", Accent = true, Width = 170, Height = 36,
+                    Left = 402, Top = 465, Anchor = AnchorStyles.Bottom | AnchorStyles.Right, DialogResult = DialogResult.OK };
+                dialog.Controls.Add(apply);
+            }
+            dialog.Shown += (sender, args) => { Skin.WindowLook(dialog, Skin.Hud); text.SelectionStart = 0; text.SelectionLength = 0; cancel.Select(); };
+            return dialog.ShowDialog(this) == DialogResult.OK;
+        }
+    }
+
     bool ConfirmFiles(string message)
     {
         return MessageBox.Show(this, message, "VibeConfig", MessageBoxButtons.YesNo,
@@ -4496,7 +4581,7 @@ sealed class MainForm : Form
         ResetOperationLabels();
         SkinButton operationButton = restore ? rollback : install;
         bool completed = false;
-        install.Enabled = rollback.Enabled = repair.Enabled = updateButton.Enabled = false;
+        previewChanges.Enabled = install.Enabled = rollback.Enabled = repair.Enabled = updateButton.Enabled = false;
         try
         {
             ReportFileProgress(operationButton, "Проверка файлов...");
@@ -4510,7 +4595,7 @@ sealed class MainForm : Form
                 Action<string> prepare = PreparePreset;
                 if (visualOnly) prepare = stage => { };
                 string result = backup.Run(restore, boxes[4].Checked, prepare, ConfirmFiles,
-                    detail => ReportFileProgress(operationButton, detail), visualPlans);
+                    detail => ReportFileProgress(operationButton, detail), visualPlans, restore ? null : (Func<string, bool>)ConfirmPlan);
                 if (result == null)
                 {
                     status.Text = "Операция отменена.";
@@ -4836,6 +4921,7 @@ sealed class MainForm : Form
         moduleSummary.Text = "Выбрано модулей: " + count + "/" + boxes.Length;
         clearModules.Text = count == 0 ? "Выбрать доступное" : "Снять все галочки";
         install.Enabled = count > 0 && !fileOperationBusy && !updateBusy;
+        previewChanges.Enabled = install.Enabled && !fileOperationBusy && !updateBusy;
         if (nav[0] == null) return;
         int[] map = { 0, 1, 2, 4, 5, 6 };
         for (int i = 0; i < map.Length; i++)
@@ -5981,7 +6067,7 @@ sealed class GameBackup : IDisposable
     // Build the selected cosmetic localization in the transaction's disposable staging tree.
     // The current game is read-only until Commit has verified hashes and published its journal.
     void StageVisualLocalization(string stage, Index before, Index state, Index baseline,
-        IDictionary<string, Dictionary<string, string>> plans, Dictionary<string, string> referenceHashes)
+        IDictionary<string, Dictionary<string, string>> plans, Dictionary<string, string> referenceHashes, string baselineRoot)
     {
         if (plans == null || plans.Count == 0) throw new IOException("Не выбрано ни одного элемента локализации.");
         var selected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -6013,8 +6099,8 @@ sealed class GameBackup : IDisposable
             byte[] basis;
             if (originalHash != Missing)
             {
-                string prior = CheckedPath(original, target);
-                Require(Value(original, target) == originalHash, prior);
+                string prior = CheckedPath(baselineRoot, target);
+                Require(Value(baselineRoot, target) == originalHash, prior);
                 basis = File.ReadAllBytes(prior);
             }
             else
@@ -6048,7 +6134,7 @@ sealed class GameBackup : IDisposable
                 throw new IOException("Есть изменения локализации вне VibeConfig. Сначала сохраните их отдельно.");
             string originalHash = baseline.At(item.Key);
             if (originalHash == Missing || originalHash == Folder) continue;
-            Copy(CheckedPath(original, item.Key), CheckedPath(stage, item.Key), originalHash);
+            Copy(CheckedPath(baselineRoot, item.Key), CheckedPath(stage, item.Key), originalHash);
         }
     }
 
@@ -6065,7 +6151,7 @@ sealed class GameBackup : IDisposable
     }
 
     string Stage(string transaction, string snapshot, Index before, Index state, Index baseline, Action<string> apply,
-        IDictionary<string, Dictionary<string, string>> visualPlans, Dictionary<string, string> visualReferences)
+        IDictionary<string, Dictionary<string, string>> visualPlans, Dictionary<string, string> visualReferences, string baselineRoot)
     {
         string stage = Path.Combine(transaction, "stage");
         Directory.CreateDirectory(Path.Combine(stage, Config));
@@ -6077,7 +6163,7 @@ sealed class GameBackup : IDisposable
             Copy(Path.Combine(snapshot, item.Key), Path.Combine(stage, item.Key), item.Value);
         }
         apply(stage);
-        if (visualPlans != null) StageVisualLocalization(stage, before, state, baseline, visualPlans, visualReferences);
+        if (visualPlans != null) StageVisualLocalization(stage, before, state, baseline, visualPlans, visualReferences, baselineRoot);
         return stage;
     }
 
@@ -6132,8 +6218,151 @@ sealed class GameBackup : IDisposable
         return plan;
     }
 
-    public string Run(bool restore, bool localization, Action<string> prepare, Func<string, bool> confirm, Action<string> report = null,
+    internal string Preview(bool localization, Action<string> prepare,
         IDictionary<string, Dictionary<string, string>> visualPlans = null)
+    {
+        if (visualPlans != null && !localization) throw new IOException("Некорректный режим локализации.");
+        CheckGame(Game);
+        CheckParents(store);
+        if (!Exists(store) && gate.Length > 0) throw new IOException("Исходная копия отсутствует. Сначала проверьте игру через официальный Repair.");
+        var before = Scan(Game);
+        before.ExeHash = BuildIdentity(Game);
+        Index state = null, baseline = null;
+        string baselineRoot = original;
+        if (Exists(store))
+        {
+            state = Read(stateFile, Game, null);
+            if (!String.IsNullOrEmpty(state.Pending)) throw new IOException("Есть незавершённая операция. Сначала завершите восстановление.");
+            baseline = LoadSnapshot(original, state.OriginalHash);
+            if (before.ExeHash != state.ExeHash || before.ExeHash != baseline.ExeHash)
+                throw new IOException("Версия APB изменилась. Сначала выполните официальный Repair и подтвердите создание актуальной копии при установке.");
+        }
+        string temp = Path.Combine(Home, ".preview-" + Guid.NewGuid().ToString("N"));
+        Require(!Exists(temp), temp);
+        Directory.CreateDirectory(temp);
+        string snapshot = Path.Combine(temp, "before");
+        try
+        {
+            Capture(snapshot, before);
+            if (state == null)
+            {
+                state = new Index { ExeHash = before.ExeHash };
+                baseline = before;
+                baselineRoot = snapshot;
+            }
+            var refs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            string staged = Stage(temp, snapshot, before, state, baseline, prepare, visualPlans, refs, baselineRoot);
+            var plan = InstallPlan(before, Scan(staged), state, baseline, localization);
+            var conflicts = PlanConflicts(before, baseline, state, plan);
+            Verify(staged, plan);
+            CheckGame(Game);
+            Require(BuildIdentity(Game) == before.ExeHash, "Версия APB изменилась во время проверки.");
+            VerifyVisualReferences(refs);
+            Index after = Scan(Game);
+            Require(after.Count == before.Count, "Набор отслеживаемых файлов изменился во время проверки.");
+            foreach (var item in before) Require(after.At(item.Key) == item.Value, item.Key);
+            return DescribePlan(before, plan, snapshot, staged, conflicts);
+        }
+        finally
+        {
+            // Only our uniquely created, disposable preview directory is removed.
+            CheckParents(temp);
+            if (Directory.Exists(temp)) Directory.Delete(temp, true);
+        }
+    }
+
+    static List<string> PlanConflicts(Index before, Index baseline, Index state, Index plan)
+    {
+        var conflicts = new List<string>();
+        foreach (string key in state.Keys)
+            if (before.At(key) != state[key]) conflicts.Add(key);
+        foreach (string key in plan.Keys)
+        {
+            if (before.At(key) == baseline.At(key)) continue;
+            if (state.ContainsKey(key) && state[key] != Missing) continue;
+            if (baseline.At(key) == Missing && before.At(key) != Folder)
+                throw new IOException("После создания копии появился сторонний файл. Сохраните его отдельно: " + key);
+            if (!conflicts.Contains(key)) conflicts.Add(key);
+        }
+        return conflicts;
+    }
+
+    static SortedDictionary<string, string> PreviewKeys(string path)
+    {
+        var result = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (!File.Exists(path) || new FileInfo(path).Length > 4 * 1024 * 1024) return result;
+        string section = "", line;
+        using (var reader = new StreamReader(path, Encoding.UTF8, true))
+            while ((line = reader.ReadLine()) != null)
+            {
+                string value = line.Trim();
+                if (value.Length == 0 || value[0] == ';' || value[0] == '#') continue;
+                if (value[0] == '[' && value.EndsWith("]", StringComparison.Ordinal)) { section = value.Trim('[', ']'); continue; }
+                int eq = value.IndexOf('=');
+                if (eq <= 0) continue;
+                string key = (section.Length == 0 ? "" : section + " / ") + value.Substring(0, eq).Trim();
+                string unique = key;
+                for (int i = 2; result.ContainsKey(unique); i++) unique = key + " #" + i;
+                result.Add(unique, value.Substring(eq + 1).Trim());
+            }
+        return result;
+    }
+
+    static string ShortPreviewValue(string value)
+    {
+        if (value == null) return "(нет)";
+        return value.Length > 80 ? value.Substring(0, 77) + "..." : value;
+    }
+
+    static string DescribePlan(Index before, Index plan, string snapshot, string source, List<string> conflicts)
+    {
+        var text = new StringBuilder();
+        int created = 0, changed = 0, removed = 0;
+        foreach (var item in plan)
+            if (item.Value == Missing) removed++; else if (before.At(item.Key) == Missing) created++; else changed++;
+        text.AppendLine("Создать: " + created + "   Изменить: " + changed + "   Удалить созданное VibeConfig: " + removed);
+        text.AppendLine("Состав плана зависит от выбранных модулей и текущей версии игры. При установке он рассчитывается заново.");
+        if (conflicts.Count > 0)
+        {
+            text.AppendLine();
+            text.AppendLine("ВНИМАНИЕ: обнаружены внешние изменения (" + conflicts.Count + "). Перед записью требуется отдельное решение:");
+            foreach (string key in conflicts) text.AppendLine("  " + key);
+        }
+        text.AppendLine();
+        if (plan.Count == 0) text.AppendLine("Нет отличий: запись файлов игры не требуется.");
+        foreach (var item in plan)
+        {
+            text.AppendLine((item.Value == Missing ? "УДАЛИТЬ " : before.At(item.Key) == Missing ? "СОЗДАТЬ " : "ИЗМЕНИТЬ ") + item.Key);
+            bool ini = item.Key.EndsWith(".ini", StringComparison.OrdinalIgnoreCase);
+            bool loc = item.Key.EndsWith(".GER", StringComparison.OrdinalIgnoreCase) || item.Key.EndsWith(".INT", StringComparison.OrdinalIgnoreCase);
+            if (item.Value == Missing || item.Value == Folder || (!ini && !loc)) continue;
+            try
+            {
+                var from = PreviewKeys(CheckedPath(snapshot, item.Key));
+                var to = PreviewKeys(CheckedPath(source, item.Key));
+                var keys = new SortedSet<string>(from.Keys, StringComparer.OrdinalIgnoreCase);
+                keys.UnionWith(to.Keys);
+                int count = 0;
+                foreach (string key in keys)
+                {
+                    string oldValue = null, nextValue = null;
+                    from.TryGetValue(key, out oldValue); to.TryGetValue(key, out nextValue);
+                    if (String.Equals(oldValue, nextValue, StringComparison.Ordinal)) continue;
+                    count++;
+                    if (count <= 8) text.AppendLine("  " + key + (ini ? ": " + ShortPreviewValue(oldValue) + " → " + ShortPreviewValue(nextValue) : ""));
+                }
+                if (count == 0) text.AppendLine("  Отличается форматирование или содержимое вне распознанных ключей.");
+                if (count > 8) text.AppendLine("  … и ещё " + (count - 8) + " ключей.");
+            }
+            catch (IOException) { text.AppendLine("  Детали ключей недоступны; изменение файла проверяется по контрольной сумме."); }
+            catch (UnauthorizedAccessException) { text.AppendLine("  Детали ключей недоступны; изменение файла проверяется по контрольной сумме."); }
+            catch (ArgumentException) { text.AppendLine("  Детали ключей недоступны; изменение файла проверяется по контрольной сумме."); }
+        }
+        return text.ToString();
+    }
+
+    public string Run(bool restore, bool localization, Action<string> prepare, Func<string, bool> confirm, Action<string> report = null,
+        IDictionary<string, Dictionary<string, string>> visualPlans = null, Func<string, bool> review = null)
     {
         if (visualPlans != null && (restore || !localization)) throw new IOException("Некорректный режим локализации.");
         if (report != null) report("Проверка файлов...");
@@ -6231,8 +6460,8 @@ sealed class GameBackup : IDisposable
         {
             if (report != null) report(restore ? "Подготовка отката..." : "Подготовка пресета...");
             var visualReferences = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            string source = restore ? original : Stage(transaction, snapshot, before, state, baseline, prepare, visualPlans, visualReferences);
-            return Commit(restore, localization, confirm, state, baseline, before, id, source, snapshotHash, report, visualReferences);
+            string source = restore ? original : Stage(transaction, snapshot, before, state, baseline, prepare, visualPlans, visualReferences, original);
+            return Commit(restore, localization, confirm, state, baseline, before, id, source, snapshotHash, report, visualReferences, review);
         }
         finally
         {
@@ -6249,24 +6478,15 @@ sealed class GameBackup : IDisposable
 
     string Commit(bool restore, bool localization, Func<string, bool> confirm, Index state,
         Index baseline, Index before, string id, string source, string snapshotHash, Action<string> report,
-        Dictionary<string, string> visualReferences)
+        Dictionary<string, string> visualReferences, Func<string, bool> review)
     {
         string transaction = Path.Combine(store, id);
         string snapshot = Path.Combine(transaction, "before");
         var skipped = new List<string>();
         Index plan = restore ? RestorePlan(before, baseline, state, skipped)
             : InstallPlan(before, Scan(source), state, baseline, localization);
-        var conflicts = new List<string>();
-        foreach (string key in state.Keys)
-            if (before.At(key) != state[key]) conflicts.Add(key);
-        foreach (string key in plan.Keys)
-        {
-            if (before.At(key) == baseline.At(key)) continue;
-            if (state.ContainsKey(key) && state[key] != Missing) continue;
-            if (baseline.At(key) == Missing && before.At(key) != Folder)
-                throw new IOException("После создания копии появился сторонний файл. Сохраните его отдельно: " + key);
-            conflicts.Add(key);
-        }
+        var conflicts = PlanConflicts(before, baseline, state, plan);
+        if (!restore && review != null && !review(DescribePlan(before, plan, snapshot, source, conflicts))) return null;
         if (restore && !confirm("Откатить изменения VibeConfig в папке\n" + Game +
             "?\n" + original + "\nИсходная копия от " + DateTime.Parse(baseline.Date, System.Globalization.CultureInfo.InvariantCulture).ToLocalTime() +
             ". Будут возвращены изменённые файлы и удалены созданные VibeConfig.\nЗадача и ярлык APB не меняются."))

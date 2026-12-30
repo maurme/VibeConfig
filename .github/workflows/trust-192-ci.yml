@@ -42,6 +42,7 @@ jobs:
           $common = @('/nologo','/codepage:65001','/langversion:5') + $refs
           Invoke-Csc -CompilerArgs ($common + @('/target:winexe','/optimize+','/platform:anycpu',"/out:$build\VibeConfig.exe", "/win32icon:$build\VibeConfig.ico", "/resource:$build\VibeConfig.ico,VibeConfig.Icon", 'ConfigApp.cs'))
           Invoke-Csc -CompilerArgs ($common + @('/target:exe','/define:VIBECONFIG_TESTS','/main:VersionGuardTests',"/out:$build\VersionGuardTests.exe", "/resource:$build\VibeConfig.ico,VibeConfig.Icon",'ConfigApp.cs','VersionGuardTests.cs'))
+          Invoke-Csc -CompilerArgs ($common + @('/target:exe','/define:VIBECONFIG_TESTS','/main:TrustPreviewTests',"/out:$build\TrustPreviewTests.exe","/resource:$build\VibeConfig.ico,VibeConfig.Icon",'ConfigApp.cs','TrustPreviewTests.cs'))
           $ui = Join-Path $build 'ui'
           New-Item -ItemType Directory $ui -Force | Out-Null
           Copy-Item "$build\VibeConfig.exe","$build\VibeConfig.ico",'version.txt' -Destination $ui
@@ -54,6 +55,12 @@ jobs:
           $build = Join-Path $env:RUNNER_TEMP 'VibeConfig-ci'
           & "$build\VersionGuardTests.exe" 2>&1 | Tee-Object -FilePath "$build\regression.log"
           if ($LASTEXITCODE -ne 0) { throw "Regression tests exited with $LASTEXITCODE" }
+      - name: Run read-only preview and interruption tests
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $build = Join-Path $env:RUNNER_TEMP 'VibeConfig-ci'
+          & "$build\TrustPreviewTests.exe" 2>&1 | Tee-Object -FilePath "$build\trust-preview.log"
+          if ($LASTEXITCODE -ne 0) { throw "Trust preview tests exited with $LASTEXITCODE" }
       - name: Test real feedback UI and attempt desktop screenshots
         if: always()
         timeout-minutes: 3
