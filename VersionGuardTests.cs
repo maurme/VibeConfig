@@ -21,6 +21,99 @@ static class VersionGuardTests
             System.Reflection.BindingFlags.NonPublic).GetValue(form);
     }
 
+    static void TestVisualLocalizationTransactions()
+    {
+        string previous = GameBackup.FixtureGamePath;
+        string folder = Path.Combine(Path.GetTempPath(), "VibeConfigVisualFixture-" + Guid.NewGuid().ToString("N"));
+        string intDir = Path.Combine(folder, @"APBGame\Localization\INT");
+        string gerDir = Path.Combine(folder, @"APBGame\Localization\GER");
+        Directory.CreateDirectory(Path.Combine(folder, "Binaries"));
+        Directory.CreateDirectory(intDir);
+        Directory.CreateDirectory(gerDir);
+        File.WriteAllText(Path.Combine(folder, @"Binaries\APB.exe"), "synthetic fixture only");
+        PatchVersion(folder, "1.34.0.1");
+        GameBackup.FixtureGamePath = Path.GetFullPath(folder).TrimEnd('\\');
+        GameBackup.FixtureRunningProcess = null;
+        try
+        {
+            const string menu = "HUDPopUpMenuItems.GER", market = "MarketplaceTimeLeft.GER";
+            const string kMenu = "HUDPopUpMenuItems_Options_LocalisationText";
+            const string kMarket = "MarketplaceTimeLeft_VeryShort_DisplayString";
+            const string gear = "<Images:Menu.Gear;Resize=TRUE XL=16 YL=16>";
+            const string clock = "<Images:Menu.Clock;Resize=TRUE XL=16 YL=16>";
+            string intMenu = Path.Combine(intDir, "HUDPopUpMenuItems.INT");
+            string intMarket = Path.Combine(intDir, "MarketplaceTimeLeft.INT");
+            string gerMenu = Path.Combine(gerDir, menu), gerMarket = Path.Combine(gerDir, market);
+            string personal = Path.Combine(gerDir, "Personal.GER");
+            string m = "[HUDPopUpMenuItems]\r\n" + kMenu + "=Options\r\nOther=Keep me\r\n";
+            string t = "[MarketplaceTimeLeft]\r\n" + kMarket + "=<<30m\r\nOther=Keep me\r\n";
+            string originalGer = m.Replace("=Options", "=Persoenliche Optionen");
+            File.WriteAllText(intMenu, m, System.Text.Encoding.Unicode);
+            File.WriteAllText(intMarket, t, System.Text.Encoding.Unicode);
+            File.WriteAllText(gerMenu, originalGer, System.Text.Encoding.Unicode);
+            File.WriteAllText(personal, "player-owned file");
+            byte[] menuOriginal = File.ReadAllBytes(gerMenu);
+            byte[] englishMenu = File.ReadAllBytes(intMenu), englishMarket = File.ReadAllBytes(intMarket);
+            var both = new System.Collections.Generic.Dictionary<string, System.Collections.Generic.Dictionary<string, string>>();
+            both[menu] = new System.Collections.Generic.Dictionary<string, string> { { kMenu, gear } };
+            both[market] = new System.Collections.Generic.Dictionary<string, string> { { kMarket, clock } };
+            var onlyMenu = new System.Collections.Generic.Dictionary<string, System.Collections.Generic.Dictionary<string, string>>();
+            onlyMenu[menu] = new System.Collections.Generic.Dictionary<string, string> { { kMenu, clock } };
+            var onlyMarket = new System.Collections.Generic.Dictionary<string, System.Collections.Generic.Dictionary<string, string>>();
+            onlyMarket[market] = both[market];
+            Action<string> noOtherModules = stage => { };
+            Func<string, bool> yes = message => true;
+            Assert(LocalIconPatch.SelfTest() == 8, "eight pure localization text tests");
+            Assert(LocalIconPatch.StyleSelfTest() == 5, "five style color and label tests");
+            using (var backup = new GameBackup(folder)) backup.Run(false, true, noOtherModules, yes, null, both);
+            Assert(File.ReadAllText(gerMenu) == originalGer.Replace("=Persoenliche", "=" + gear + " Persoenliche") &&
+                File.ReadAllText(gerMarket) == t.Replace("=<<30m", "=" + clock + " <<30m"),
+                "visual preset changes selected keys while preserving original GER text and creates missing file");
+            Assert(LocalIconPatch.SameBytes(englishMenu, File.ReadAllBytes(intMenu)) &&
+                LocalIconPatch.SameBytes(englishMarket, File.ReadAllBytes(intMarket)) && File.ReadAllText(personal) == "player-owned file",
+                "visual preset preserves source INT and unrelated GER");
+            using (var backup = new GameBackup(folder)) backup.Run(false, true, noOtherModules, yes, null, onlyMenu);
+            Assert(!File.Exists(gerMarket) && File.ReadAllText(gerMenu) == originalGer.Replace("=Persoenliche", "=" + clock + " Persoenliche"),
+                "switching visual preset removes previous generated file and never stacks icons");
+            using (var backup = new GameBackup(folder)) backup.Run(false, true, noOtherModules, yes, null, onlyMarket);
+            Assert(LocalIconPatch.SameBytes(menuOriginal, File.ReadAllBytes(gerMenu)) && File.Exists(gerMarket),
+                "deselecting original GER file restores its byte-exact baseline");
+            using (var backup = new GameBackup(folder)) backup.Run(true, false, noOtherModules, yes);
+            Assert(LocalIconPatch.SameBytes(menuOriginal, File.ReadAllBytes(gerMenu)) && !File.Exists(gerMarket) && File.ReadAllText(personal) == "player-owned file",
+                "visual preset rollback preserves all original and unrelated localization files");
+
+            // Same client version, but official Repair refreshed a previously restored localization file.
+            string repairedGer = m.Replace("=Options", "=Repaired options");
+            File.WriteAllText(gerMenu, repairedGer, System.Text.Encoding.Unicode);
+            byte[] repairedBytes = File.ReadAllBytes(gerMenu);
+            bool prompted = false;
+            string declined;
+            using (var backup = new GameBackup(folder))
+                declined = backup.Run(false, true, noOtherModules, message => { prompted = true; return false; }, null, onlyMenu);
+            Assert(prompted && declined == null && LocalIconPatch.SameBytes(repairedBytes, File.ReadAllBytes(gerMenu)),
+                "same-build repair requires confirmation and leaves files untouched when declined");
+            using (var backup = new GameBackup(folder)) backup.Run(false, true, noOtherModules, yes, null, onlyMenu);
+            Assert(File.ReadAllText(gerMenu) == repairedGer.Replace("=Repaired", "=" + clock + " Repaired"),
+                "same-build confirmed repair creates a fresh original before applying");
+            using (var backup = new GameBackup(folder)) backup.Run(true, false, noOtherModules, yes);
+            Assert(LocalIconPatch.SameBytes(repairedBytes, File.ReadAllBytes(gerMenu)) && File.ReadAllText(personal) == "player-owned file",
+                "rollback after same-build repair restores the refreshed original byte for byte");
+
+            using (var backup = new GameBackup(folder)) backup.Run(false, true, noOtherModules, yes, null, both);
+            File.WriteAllText(gerMenu, "player changed target externally");
+            bool conflict = false;
+            try { using (var backup = new GameBackup(folder)) backup.Run(false, true, noOtherModules, yes, null, onlyMenu); }
+            catch (IOException) { conflict = true; }
+            Assert(conflict && File.ReadAllText(gerMenu) == "player changed target externally" && File.Exists(gerMarket),
+                "visual preset refuses to overwrite an externally changed file");
+        }
+        finally
+        {
+            GameBackup.FixtureGamePath = previous;
+            GameBackup.FixtureRunningProcess = null;
+        }
+    }
+
     static void TestInterface()
     {
         System.Windows.Forms.Application.EnableVisualStyles();
@@ -325,6 +418,7 @@ static class VersionGuardTests
                 File.ReadAllText(target) == "original-B", "preflight rejects collision without deleting it or changing game file");
             File.Delete(collision);
         }
+        TestVisualLocalizationTransactions();
         TestInterface();
         Console.WriteLine("ALL TESTS PASSED");
     }
