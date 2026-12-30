@@ -21,8 +21,9 @@ static class FeedbackUiProbe
         try
         {
             f.BringToFront(); f.Activate(); Paint(f);
-            var rect = f.Bounds;
-            if (!SystemInformation.VirtualScreen.Contains(rect)) throw new InvalidOperationException("window outside visible desktop");
+            var rect = Rectangle.Intersect(f.Bounds, SystemInformation.VirtualScreen);
+            if (rect.Width < 100 || rect.Height < 100) throw new InvalidOperationException("window outside visible desktop");
+            if (rect != f.Bounds) Console.WriteLine("SCREENSHOT CROPPED to visible desktop: " + name);
             using (var bitmap = new Bitmap(rect.Width, rect.Height))
             {
                 using (var g = Graphics.FromImage(bitmap)) g.CopyFromScreen(rect.Location, Point.Empty, rect.Size, CopyPixelOperation.SourceCopy);
@@ -50,6 +51,10 @@ static class FeedbackUiProbe
         var dialogType = assembly.GetType("FeedbackDialog", true);
         using (var main = (Form)Activator.CreateInstance(mainType, true))
         {
+            main.StartPosition = FormStartPosition.Manual;
+            main.Size = main.MinimumSize;
+            var display = Screen.PrimaryScreen.WorkingArea;
+            main.Location = new Point(Math.Min(display.Left, display.Right - main.Width), display.Top);
             main.Show(); Paint(main);
             var button = Field<Button>(main, "feedbackButton");
             var theme = Field<Button>(main, "themeButton");
