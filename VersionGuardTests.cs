@@ -120,6 +120,10 @@ static class VersionGuardTests
         System.Windows.Forms.Application.SetCompatibleTextRenderingDefault(false);
         using (var form = new MainForm())
         {
+            var feedback = Field<SkinButton>(form, "feedbackButton");
+            var theme = Field<SkinButton>(form, "themeButton");
+            Assert(feedback.WarningIcon && feedback.AccessibleName == "Обратная связь" && feedback.Right < theme.Left && feedback.Top == theme.Top,
+                "main window exposes accessible warning icon without overlapping personalization");
             var boxes = Field<System.Windows.Forms.CheckBox[]>(form, "boxes");
             var ram = Field<SkinRadio>(form, "ram32");
             var gc = Field<SkinRadio>(form, "gc0");
@@ -303,6 +307,37 @@ static class VersionGuardTests
         }
     }
 
+    static void TestFeedback()
+    {
+        Assert(FeedbackLink.Configured, "feedback uses a valid public Google responder URL and distinct fields");
+        string url, error;
+        bool paste;
+        var text = "Ошибка при запуске & FPS=120? #1\r\nВторая строка";
+        Assert(FeedbackLink.TryBuildConfigured(FeedbackLink.Types[0], FeedbackLink.Categories[3], text, "1.9.1", out url, out error, out paste) &&
+            !paste && url.StartsWith(FeedbackLink.FormUrl + "?", StringComparison.Ordinal) &&
+            url.Contains(FeedbackLink.TypeEntry + "=" + Uri.EscapeDataString(FeedbackLink.Types[0])) &&
+            url.Contains(FeedbackLink.CategoryEntry + "=" + Uri.EscapeDataString(FeedbackLink.Categories[3])) &&
+            url.Contains(FeedbackLink.DescriptionEntry + "=" + Uri.EscapeDataString(text)) &&
+            url.Contains(FeedbackLink.VersionEntry + "=1.9.1"), "feedback prefill encodes all four fields including multiline Cyrillic and special characters");
+        Assert(!FeedbackLink.TryBuildConfigured(null, FeedbackLink.Categories[0], "текст ошибки", "1.9.1", out url, out error, out paste) && url == null && !paste,
+            "feedback rejects missing type");
+        Assert(!FeedbackLink.TryBuildConfigured(FeedbackLink.Types[0], "unknown category", "текст ошибки", "1.9.1", out url, out error, out paste) && url == null,
+            "feedback rejects unknown category");
+        Assert(!FeedbackLink.TryBuildConfigured(FeedbackLink.Types[0], FeedbackLink.Categories[0], "    ", "1.9.1", out url, out error, out paste) && url == null,
+            "feedback rejects empty descriptions");
+        Assert(!FeedbackLink.TryBuildConfigured(FeedbackLink.Types[0], FeedbackLink.Categories[0], new string('a', FeedbackLink.MaxDescriptionLength + 1), "1.9.1", out url, out error, out paste),
+            "feedback rejects description above its character limit");
+        Assert(FeedbackLink.TryBuildConfigured(FeedbackLink.Types[1], FeedbackLink.Categories[9], new string('Я', 1000), "1.9.1", out url, out error, out paste) &&
+            paste && url.Length <= FeedbackLink.MaxUrlLength && !url.Contains(FeedbackLink.DescriptionEntry + "=") && url.Contains(FeedbackLink.VersionEntry + "=1.9.1"),
+            "long Cyrillic report uses a bounded URL without putting description in browser history");
+        Assert(!FeedbackLink.ValidForm("https://evil.example/forms/d/e/123456789012/viewform", FeedbackLink.TypeEntry, FeedbackLink.CategoryEntry, FeedbackLink.DescriptionEntry, FeedbackLink.VersionEntry) &&
+            !FeedbackLink.ValidForm(FeedbackLink.FormUrl.Replace("https://", "http://"), FeedbackLink.TypeEntry, FeedbackLink.CategoryEntry, FeedbackLink.DescriptionEntry, FeedbackLink.VersionEntry) &&
+            !FeedbackLink.ValidForm(FeedbackLink.FormUrl.Replace("viewform", "edit"), FeedbackLink.TypeEntry, FeedbackLink.CategoryEntry, FeedbackLink.DescriptionEntry, FeedbackLink.VersionEntry) &&
+            !FeedbackLink.ValidForm(FeedbackLink.FormUrl, FeedbackLink.TypeEntry, FeedbackLink.TypeEntry, FeedbackLink.DescriptionEntry, FeedbackLink.VersionEntry),
+            "only HTTPS Google responder paths and distinct field names are accepted");
+        Assert(FeedbackLink.CleanVersion(@"C:\Users\private\version") == "не указана" && FeedbackLink.CleanVersion("1.9.1") == "1.9.1", "version value never leaks a path or arbitrary file contents");
+    }
+
     [STAThread]
     public static void Main()
     {
@@ -420,6 +455,7 @@ static class VersionGuardTests
         }
         TestVisualLocalizationTransactions();
         TestInterface();
+        TestFeedback();
         Console.WriteLine("ALL TESTS PASSED");
     }
 }
